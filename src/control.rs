@@ -17,7 +17,7 @@ fn socket() -> PathBuf {
 }
 
 /// Serves the socket for this window. A live socket means another window owns this home.
-pub fn listen(tx: async_channel::Sender<Request>) {
+pub fn listen() {
     let path = socket();
     if UnixStream::connect(&path).is_ok() {
         tracing::warn!("another Herdr is serving {}; `herdr-app do` goes there", path.display());
@@ -30,13 +30,12 @@ pub fn listen(tx: async_channel::Sender<Request>) {
     };
     let _ = std::thread::Builder::new().name("herdr-app-control".into()).spawn(move || {
         for stream in listener.incoming().flatten() {
-            let tx = tx.clone();
-            std::thread::spawn(move || serve(stream, tx));
+            std::thread::spawn(move || serve(stream));
         }
     });
 }
 
-fn serve(stream: UnixStream, tx: async_channel::Sender<Request>) {
+fn serve(stream: UnixStream) {
     let mut line = String::new();
     if BufReader::new(&stream).read_line(&mut line).is_err() {
         return;
@@ -45,8 +44,11 @@ fn serve(stream: UnixStream, tx: async_channel::Sender<Request>) {
         Ok(cmd) => {
             let timeout = Duration::from_secs(if cmd.get("shot").is_some() { 30 } else { 5 });
             let (reply_tx, reply_rx) = std::sync::mpsc::channel();
-            let _ = tx.send_blocking(Request::Control { cmd, reply: reply_tx });
-            reply_rx.recv_timeout(timeout).unwrap_or_else(|_| json!({ "error": "the window did not answer" }))
+            if mods::request(Request::Control { cmd, reply: reply_tx }) {
+                reply_rx.recv_timeout(timeout).unwrap_or_else(|_| json!({ "error": "the window did not answer" }))
+            } else {
+                json!({ "error": "no window is open" })
+            }
         }
         Err(e) => json!({ "error": format!("bad request: {e}") }),
     };

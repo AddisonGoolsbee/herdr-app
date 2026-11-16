@@ -51,8 +51,8 @@ pub(super) fn quote_paths(paths: impl IntoIterator<Item = String>, target: &str,
     Ok(out)
 }
 
-pub(super) fn unavailable(body: &str) {
-    crate::mods::request(crate::mods::Request::OpenOverlay {
+pub(super) fn unavailable(host: &crate::mods::Host, body: &str) {
+    host.request(crate::mods::Request::OpenOverlay {
         id: crate::mods::new_overlay_id(),
         spec: serde_json::json!({"kind":"toast", "notification":{"title":"File drop unavailable", "body":body, "level":"info"}}),
     });

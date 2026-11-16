@@ -200,19 +200,17 @@ fn main() {
                     let _ = settings::write_person(&settings::Person { zoom, ..Default::default() });
                 }
             }
-            let requests = mods::install_policy();
-            if let Some(tx) = mods::request_sender() {
-                control::listen(tx);
-            }
+            mods::install_policy();
+            control::listen();
             match core {
-                Ok(core) => open_main(core, requests, cx),
-                Err(need) => setup::open(need, requests, cx),
+                Ok(core) => open_main(core, cx),
+                Err(need) => setup::open(need, cx),
             }
         });
 }
 
 /// The main window, on a connected core.
-pub fn open_main(core: std::sync::Arc<hc::Core>, requests: async_channel::Receiver<mods::Request>, cx: &mut App) {
+pub fn open_main(core: std::sync::Arc<hc::Core>, cx: &mut App) {
             let (window_bounds, display_id) = place::initial(cx);
             let options = WindowOptions {
                 window_bounds: Some(window_bounds),
@@ -234,7 +232,7 @@ pub fn open_main(core: std::sync::Arc<hc::Core>, requests: async_channel::Receiv
                 app_id: Some(std::env::var("HERDR_APP_ID").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "herdr-app".into())),
                 ..Default::default()
             };
-            cx.open_window(options, |window, cx| cx.new(|cx| window::AppWindow::new(core, requests, window, cx)))
+            cx.open_window(options, |window, cx| cx.new(|cx| window::AppWindow::new(core, window, cx)))
                 .expect("cannot open the Herdr window");
             cx.activate(true);
 }

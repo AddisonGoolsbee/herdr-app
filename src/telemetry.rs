@@ -634,7 +634,7 @@ impl Worker {
             _ => false,
         };
         if changed {
-            crate::mods::request(crate::mods::Request::Refresh);
+            crate::mods::refresh_all();
         }
     }
 }

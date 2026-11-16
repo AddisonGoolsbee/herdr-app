@@ -11,7 +11,6 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::rc::{Rc, Weak};
-use std::sync::OnceLock;
 use std::time::{Duration, SystemTime};
 
 include!(concat!(env!("OUT_DIR"), "/default_mods.rs"));
@@ -410,8 +409,6 @@ pub enum Request {
     Control { cmd: Value, reply: std::sync::mpsc::Sender<Value> },
 }
 
-static REQUESTS: OnceLock<async_channel::Sender<Request>> = OnceLock::new();
-
 thread_local! {
     static FINAL_KILLS: RefCell<Option<(std::sync::Arc<crate::hc::Core>, std::time::Instant)>> = const { RefCell::new(None) };
 }
@@ -431,19 +428,6 @@ pub fn final_cleanup(core: std::sync::Arc<crate::hc::Core>, deadline: std::time:
     body();
 }
 
-/// Navigation order set by the mod that lists agents, with stale entries removed and new agents appended.
-pub fn agent_order(available: Vec<String>) -> Vec<String> {
-    AGENT_ORDER.with(|s| {
-        let mut order = Vec::new();
-        for addr in s.borrow().iter().chain(available.iter()) {
-            if available.contains(addr) && !order.contains(addr) {
-                order.push(addr.clone());
-            }
-        }
-        order
-    })
-}
-
 pub fn shared(key: &str) -> Option<Value> {
     with_shared(|s| s.values.get(key).cloned())
 }
@@ -451,7 +435,7 @@ pub fn shared(key: &str) -> Option<Value> {
 /// Sets a value every mod can read (persisted in shared.json); mods re-render.
 pub fn set_shared(key: String, value: Value) {
     if with_shared(|s| s.set(key, value)) {
-        request(Request::Refresh);
+        refresh_all();
     }
 }
 
@@ -544,30 +528,30 @@ fn shared_writer(path: PathBuf) -> (std::sync::mpsc::Sender<String>, std::thread
     (tx, worker)
 }
 
-pub fn request_sender() -> Option<async_channel::Sender<Request>> {
-    REQUESTS.get().cloned()
+/// Every window's requests, the front window last.
+static WINDOWS: std::sync::Mutex<Vec<async_channel::Sender<Request>>> = std::sync::Mutex::new(Vec::new());
+
+/// The windows still open.
+fn windows() -> std::sync::MutexGuard<'static, Vec<async_channel::Sender<Request>>> {
+    let mut windows = WINDOWS.lock().unwrap();
+    windows.retain(|tx| !tx.is_closed());
+    windows
 }
 
-pub fn request(r: Request) {
-    if let Some(tx) = REQUESTS.get() {
-        let _ = tx.try_send(r);
+/// Asks the front window. Returns whether there is one.
+pub fn request(r: Request) -> bool {
+    windows().last().is_some_and(|tx| tx.try_send(r).is_ok())
+}
+
+/// Mods in every window re-render.
+pub fn refresh_all() {
+    for tx in windows().iter() {
+        let _ = tx.try_send(Request::Refresh);
     }
 }
 
 thread_local! {
-    /// Snapshots the window publishes; mods read them synchronously and
-    /// re-render when they change.
-    static SNAPSHOT: RefCell<Snapshot> = RefCell::new(Snapshot::default());
-    static PANE_VIEWS: RefCell<HashMap<String, gpui::WeakEntity<crate::terminal::TerminalView>>> = RefCell::new(HashMap::new());
-    static AGENT_ORDER: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     static SHARED: RefCell<Option<SharedStore>> = const { RefCell::new(None) };
-    /// Where key commands for each loaded copy go: (copy, mod, sender).
-    static COMMANDS: RefCell<Vec<(u64, String, async_channel::Sender<String>)>> = const { RefCell::new(Vec::new()) };
-    /// The copies on screen: only they get commands (a hidden copy kept alive must
-    /// not act on the person's keys).
-    static SHOWN_COPIES: RefCell<std::collections::HashSet<u64>> = RefCell::new(std::collections::HashSet::new());
-    static LIVE_READS: RefCell<HashMap<u64, Weak<RefCell<LiveReads>>>> = RefCell::new(HashMap::new());
-    static REVISIONS: RefCell<HashMap<&'static str, u64>> = RefCell::new(HashMap::new());
     static COPY_SEQ: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static OVERLAY_SEQ: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
@@ -594,99 +578,6 @@ impl Default for Snapshot {
     }
 }
 
-/// Replaces one part of the snapshot; returns whether it changed.
-fn publish(key: &'static str, set: impl FnOnce(&mut Snapshot) -> (Value, Value)) -> bool {
-    let changed = SNAPSHOT.with(|s| {
-        let (old, new) = set(&mut s.borrow_mut());
-        old != new
-    });
-    if changed {
-        REVISIONS.with_borrow_mut(|r| *r.entry(key).or_default() += 1);
-    }
-    changed
-}
-
-pub fn publish_layout(layout: &Node) -> bool {
-    let v = serde_json::to_value(layout).unwrap_or(Value::Null);
-    publish("layout", |s| (std::mem::replace(&mut s.layout, v.clone()), v))
-}
-pub fn publish_machines(v: Value) -> bool {
-    publish("machines", |s| (std::mem::replace(&mut s.machines, v.clone()), v))
-}
-pub fn publish_spaces(v: Value) -> bool {
-    publish("spaces", |s| (std::mem::replace(&mut s.spaces, v.clone()), v))
-}
-pub fn publish_agents(v: Value) -> bool {
-    publish("agents", |s| (std::mem::replace(&mut s.agents, v.clone()), v))
-}
-pub fn panes_scrolled() {
-    REVISIONS.with_borrow_mut(|r| *r.entry("panes").or_default() += 1);
-}
-
-pub fn track_pane_view(pane: String, view: &gpui::Entity<crate::terminal::TerminalView>) {
-    PANE_VIEWS.with_borrow_mut(|views| { views.insert(pane, view.downgrade()); });
-}
-
-pub fn publish_panes(v: Value) -> bool {
-    PANE_VIEWS.with_borrow_mut(|views| views.retain(|pane, _| {
-        v.as_array().into_iter().flatten().any(|p| p["pane"].as_str() == Some(pane.strip_suffix("#swap").unwrap_or(pane)))
-    }));
-    publish("panes", |s| (std::mem::replace(&mut s.panes, v.clone()), v))
-}
-pub fn publish_terminals(mut v: Value) -> bool {
-    publish("terminals", |s| {
-        let selections: HashMap<_, _> = s.terminals.as_array().into_iter().flatten()
-            .filter_map(|t| Some((t["address"].as_str()?, t["selection"].clone()))).collect();
-        for terminal in v.as_array_mut().into_iter().flatten() {
-            terminal["selection"] = terminal["address"].as_str().and_then(|address| selections.get(address)).cloned().unwrap_or(Value::Null);
-        }
-        (std::mem::replace(&mut s.terminals, v.clone()), v)
-    })
-}
-/// Only selection changes refresh readers; output and cursor motion do not.
-pub fn publish_selection(address: &str, selection: Value) -> bool {
-    publish("terminals", |s| {
-        let old = s.terminals.clone();
-        if let Some(terminal) = s.terminals.as_array_mut().and_then(|list| list.iter_mut().find(|t| t["address"] == address)) {
-            terminal["selection"] = selection.clone();
-        }
-        (old, s.terminals.clone())
-    })
-}
-
-pub fn publish_focused_selection(selection: Value) -> bool {
-    publish("focused", |s| {
-        let old = s.focused.clone();
-        if s.focused.is_object() {
-            s.focused["selection"] = selection;
-        }
-        (old, s.focused.clone())
-    })
-}
-
-pub fn terminal_address(word: &str, source: &str) -> Option<String> {
-    SNAPSHOT.with(|s| {
-        let s = s.borrow();
-        let live = s.terminals.as_array()?;
-        crate::links::terminal_address(word, source, live.iter().filter_map(|t| t["address"].as_str()))
-    })
-}
-
-pub fn publish_floats(v: Value) -> bool {
-    publish("floats", |s| (std::mem::replace(&mut s.floats, v.clone()), v))
-}
-pub fn publish_window(v: Value) -> bool {
-    publish("window", |s| (std::mem::replace(&mut s.window, v.clone()), v))
-}
-pub fn publish_focused(mut v: Value) -> bool {
-    publish("focused", |s| {
-        if v.is_object() {
-            v["selection"] = s.focused["selection"].clone();
-        }
-        (std::mem::replace(&mut s.focused, v.clone()), v)
-    })
-}
-
 #[derive(Default)]
 struct LiveReads(HashMap<&'static str, u64>);
 
@@ -706,49 +597,186 @@ impl LiveReads {
     }
 }
 
-fn read(reads: &RefCell<LiveReads>, key: &'static str, f: impl FnOnce(&Snapshot) -> &Value) -> HostValue {
-    REVISIONS.with_borrow(|r| reads.borrow_mut().record(key, r));
-    SNAPSHOT.with(|s| {
-        let snapshot = s.borrow();
+/// One window, as its mods see it: the snapshots they read, the commands
+/// they get, and where what they ask for goes.
+pub struct Host {
+    /// Snapshots the window publishes; mods read them synchronously and
+    /// re-render when they change.
+    snapshot: RefCell<Snapshot>,
+    revisions: RefCell<HashMap<&'static str, u64>>,
+    pane_views: RefCell<HashMap<String, gpui::WeakEntity<crate::terminal::TerminalView>>>,
+    agent_order: RefCell<Vec<String>>,
+    /// Where key commands for each loaded copy go: (copy, mod, sender).
+    commands: RefCell<Vec<(u64, String, async_channel::Sender<String>)>>,
+    /// The copies on screen: only they get commands (a hidden copy kept alive must
+    /// not act on the person's keys).
+    shown_copies: RefCell<std::collections::HashSet<u64>>,
+    live_reads: RefCell<HashMap<u64, Weak<RefCell<LiveReads>>>>,
+    requests: async_channel::Sender<Request>,
+}
+
+impl Host {
+    /// A window's host, now the front one, and where its requests arrive.
+    pub fn new() -> (Rc<Host>, async_channel::Receiver<Request>) {
+        let (tx, rx) = async_channel::unbounded();
+        windows().push(tx.clone());
+        (Self::sending(tx), rx)
+    }
+
+    /// A host no window stands behind (the default policy, `herdr-app check`):
+    /// what its mods ask for goes nowhere.
+    pub fn detached() -> Rc<Host> {
+        Self::sending(async_channel::unbounded().0)
+    }
+
+    fn sending(requests: async_channel::Sender<Request>) -> Rc<Host> {
+        Rc::new(Host { snapshot: Default::default(), revisions: Default::default(), pane_views: Default::default(), agent_order: Default::default(), commands: Default::default(), shown_copies: Default::default(), live_reads: Default::default(), requests })
+    }
+
+    pub fn request(&self, r: Request) {
+        let _ = self.requests.try_send(r);
+    }
+
+    /// This window came to the front: `request` now asks it.
+    pub fn front(&self) {
+        let mut windows = windows();
+        if let Some(at) = windows.iter().position(|tx| tx.same_channel(&self.requests)) {
+            let tx = windows.remove(at);
+            windows.push(tx);
+        }
+    }
+
+    /// Navigation order set by the mod that lists agents, with stale entries removed and new agents appended.
+    pub fn agent_order(&self, available: Vec<String>) -> Vec<String> {
+        let mut order = Vec::new();
+        for addr in self.agent_order.borrow().iter().chain(available.iter()) {
+            if available.contains(addr) && !order.contains(addr) {
+                order.push(addr.clone());
+            }
+        }
+        order
+    }
+
+    /// Replaces one part of the snapshot; returns whether it changed.
+    fn publish(&self, key: &'static str, set: impl FnOnce(&mut Snapshot) -> (Value, Value)) -> bool {
+        let (old, new) = set(&mut self.snapshot.borrow_mut());
+        let changed = old != new;
+        if changed {
+            *self.revisions.borrow_mut().entry(key).or_default() += 1;
+        }
+        changed
+    }
+
+    pub fn publish_layout(&self, layout: &Node) -> bool {
+        let v = serde_json::to_value(layout).unwrap_or(Value::Null);
+        self.publish("layout", |s| (std::mem::replace(&mut s.layout, v.clone()), v))
+    }
+    pub fn publish_machines(&self, v: Value) -> bool {
+        self.publish("machines", |s| (std::mem::replace(&mut s.machines, v.clone()), v))
+    }
+    pub fn publish_spaces(&self, v: Value) -> bool {
+        self.publish("spaces", |s| (std::mem::replace(&mut s.spaces, v.clone()), v))
+    }
+    pub fn publish_agents(&self, v: Value) -> bool {
+        self.publish("agents", |s| (std::mem::replace(&mut s.agents, v.clone()), v))
+    }
+    pub fn panes_scrolled(&self) {
+        *self.revisions.borrow_mut().entry("panes").or_default() += 1;
+    }
+
+    pub fn track_pane_view(&self, pane: String, view: &gpui::Entity<crate::terminal::TerminalView>) {
+        self.pane_views.borrow_mut().insert(pane, view.downgrade());
+    }
+
+    pub fn publish_panes(&self, v: Value) -> bool {
+        self.pane_views.borrow_mut().retain(|pane, _| {
+            v.as_array().into_iter().flatten().any(|p| p["pane"].as_str() == Some(pane.strip_suffix("#swap").unwrap_or(pane)))
+        });
+        self.publish("panes", |s| (std::mem::replace(&mut s.panes, v.clone()), v))
+    }
+    pub fn publish_terminals(&self, mut v: Value) -> bool {
+        self.publish("terminals", |s| {
+            let selections: HashMap<_, _> = s.terminals.as_array().into_iter().flatten()
+                .filter_map(|t| Some((t["address"].as_str()?, t["selection"].clone()))).collect();
+            for terminal in v.as_array_mut().into_iter().flatten() {
+                terminal["selection"] = terminal["address"].as_str().and_then(|address| selections.get(address)).cloned().unwrap_or(Value::Null);
+            }
+            (std::mem::replace(&mut s.terminals, v.clone()), v)
+        })
+    }
+    /// Only selection changes refresh readers; output and cursor motion do not.
+    pub fn publish_selection(&self, address: &str, selection: Value) -> bool {
+        self.publish("terminals", |s| {
+            let old = s.terminals.clone();
+            if let Some(terminal) = s.terminals.as_array_mut().and_then(|list| list.iter_mut().find(|t| t["address"] == address)) {
+                terminal["selection"] = selection.clone();
+            }
+            (old, s.terminals.clone())
+        })
+    }
+
+    pub fn publish_focused_selection(&self, selection: Value) -> bool {
+        self.publish("focused", |s| {
+            let old = s.focused.clone();
+            if s.focused.is_object() {
+                s.focused["selection"] = selection;
+            }
+            (old, s.focused.clone())
+        })
+    }
+
+    pub fn terminal_address(&self, word: &str, source: &str) -> Option<String> {
+        let s = self.snapshot.borrow();
+        let live = s.terminals.as_array()?;
+        crate::links::terminal_address(word, source, live.iter().filter_map(|t| t["address"].as_str()))
+    }
+
+    pub fn publish_floats(&self, v: Value) -> bool {
+        self.publish("floats", |s| (std::mem::replace(&mut s.floats, v.clone()), v))
+    }
+    pub fn publish_window(&self, v: Value) -> bool {
+        self.publish("window", |s| (std::mem::replace(&mut s.window, v.clone()), v))
+    }
+    pub fn publish_focused(&self, mut v: Value) -> bool {
+        self.publish("focused", |s| {
+            if v.is_object() {
+                v["selection"] = s.focused["selection"].clone();
+            }
+            (std::mem::replace(&mut s.focused, v.clone()), v)
+        })
+    }
+
+    fn read(&self, reads: &RefCell<LiveReads>, key: &'static str, f: impl FnOnce(&Snapshot) -> &Value) -> HostValue {
+        reads.borrow_mut().record(key, &self.revisions.borrow());
+        let snapshot = self.snapshot.borrow();
         if key != "panes" {
             return to_host(f(&snapshot));
         }
         // Output and resizing change these numbers without invalidating mods.
         let mut panes = snapshot.panes.clone();
         gpui_shell::with_current_app(|cx| {
-            PANE_VIEWS.with_borrow(|views| {
-                for pane in panes.as_array_mut().into_iter().flatten() {
-                    if let Some(view) = pane["pane"].as_str().and_then(|id| {
-                        views.get(&format!("{id}#swap")).and_then(|v| v.upgrade())
-                            .or_else(|| views.get(id).and_then(|v| v.upgrade()))
-                    }) {
-                        pane["scroll"] = view.read(cx).scroll_metrics().map(|m| m.json()).unwrap_or(Value::Null);
-                    }
+            let views = self.pane_views.borrow();
+            for pane in panes.as_array_mut().into_iter().flatten() {
+                if let Some(view) = pane["pane"].as_str().and_then(|id| {
+                    views.get(&format!("{id}#swap")).and_then(|v| v.upgrade())
+                        .or_else(|| views.get(id).and_then(|v| v.upgrade()))
+                }) {
+                    pane["scroll"] = view.read(cx).scroll_metrics().map(|m| m.json()).unwrap_or(Value::Null);
                 }
-            });
+            }
         });
         to_host(&panes)
-    })
-}
+    }
 
-fn reader(reads: Rc<RefCell<LiveReads>>, key: &'static str, f: fn(&Snapshot) -> &Value) -> impl Fn(&gpui_shell::HostArguments) -> gpui_shell::HostResult {
-    move |_| Ok(read(&reads, key, f))
-}
+    /// Reads in callbacks and child views count too: keep their dependencies until the copy unloads.
+    pub fn snapshot_changed(&self, copy: u64) -> bool {
+        self.live_reads.borrow().get(&copy).and_then(Weak::upgrade).is_some_and(|reads| reads.borrow_mut().changed(&self.revisions.borrow()))
+    }
 
-/// Reads in callbacks and child views count too: keep their dependencies until the copy unloads.
-pub fn snapshot_changed(copy: u64) -> bool {
-    LIVE_READS.with_borrow(|copies| {
-        copies.get(&copy).and_then(Weak::upgrade).is_some_and(|reads| {
-            REVISIONS.with_borrow(|r| reads.borrow_mut().changed(r))
-        })
-    })
-}
-
-/// Delivers `command` to every shown copy of `mod`. Returns whether any listens.
-pub fn send_command(name: &str, command: &str) -> bool {
-    let shown = SHOWN_COPIES.with(|s| s.borrow().clone());
-    COMMANDS.with(|c| {
-        let mut c = c.borrow_mut();
+    /// Delivers `command` to every shown copy of `mod`. Returns whether any listens.
+    pub fn send_command(&self, name: &str, command: &str) -> bool {
+        let shown = self.shown_copies.borrow();
+        let mut c = self.commands.borrow_mut();
         c.retain(|(_, _, tx)| !tx.is_closed());
         let mut any = false;
         for (copy, p, tx) in c.iter() {
@@ -757,25 +785,27 @@ pub fn send_command(name: &str, command: &str) -> bool {
             }
         }
         any
-    })
-}
-
-/// Delivers `command` to one shown copy (the block given the keyboard, not
-/// every copy of its mod).
-pub fn send_command_to(copy: u64, command: &str) -> bool {
-    if !SHOWN_COPIES.with(|s| s.borrow().contains(&copy)) {
-        return false;
     }
-    COMMANDS.with(|c| {
-        let mut c = c.borrow_mut();
+
+    /// Delivers `command` to one shown copy (the block given the keyboard, not
+    /// every copy of its mod).
+    pub fn send_command_to(&self, copy: u64, command: &str) -> bool {
+        if !self.shown_copies.borrow().contains(&copy) {
+            return false;
+        }
+        let mut c = self.commands.borrow_mut();
         c.retain(|(_, _, tx)| !tx.is_closed());
         c.iter().any(|(id, _, tx)| *id == copy && tx.try_send(command.to_owned()).is_ok())
-    })
+    }
+
+    /// The copies on screen now (`prepare_load` numbers them).
+    pub fn set_shown_copies(&self, copies: std::collections::HashSet<u64>) {
+        *self.shown_copies.borrow_mut() = copies;
+    }
 }
 
-/// The copies on screen now (`prepare_load` numbers them).
-pub fn set_shown_copies(copies: std::collections::HashSet<u64>) {
-    SHOWN_COPIES.with(|s| *s.borrow_mut() = copies);
+fn reader(host: Rc<Host>, reads: Rc<RefCell<LiveReads>>, key: &'static str, f: fn(&Snapshot) -> &Value) -> impl Fn(&gpui_shell::HostArguments) -> gpui_shell::HostResult {
+    move |_| Ok(host.read(&reads, key, f))
 }
 
 pub fn new_overlay_id() -> String {
@@ -972,21 +1002,17 @@ fn exec_future(command: String, args: Vec<String>, cwd: Option<String>, on: Opti
     }
 }
 
-fn module(inst: Instance, copy: u64) -> HostModule {
+fn module(host: Rc<Host>, inst: Instance, copy: u64) -> HostModule {
     let reads = Rc::new(RefCell::new(LiveReads::default()));
-    LIVE_READS.with_borrow_mut(|copies| {
-        copies.retain(|_, reads| reads.strong_count() > 0);
-        copies.insert(copy, Rc::downgrade(&reads));
-    });
+    host.live_reads.borrow_mut().retain(|_, reads| reads.strong_count() > 0);
+    host.live_reads.borrow_mut().insert(copy, Rc::downgrade(&reads));
     let props = inst.props.clone();
     let feedback_frame = inst.name == "frame-feedback";
     let feedback_from = inst.props.get("from").and_then(Value::as_str).unwrap_or("person").to_owned();
     let feedback_layout = inst.props.get("layout").and_then(Value::as_str).unwrap_or("other").to_owned();
     let (cmd_tx, commands) = async_channel::unbounded::<String>();
-    COMMANDS.with_borrow_mut(|commands| {
-        commands.retain(|(_, _, tx)| !tx.is_closed());
-        commands.push((copy, inst.name.clone(), cmd_tx));
-    });
+    host.commands.borrow_mut().retain(|(_, _, tx)| !tx.is_closed());
+    host.commands.borrow_mut().push((copy, inst.name.clone(), cmd_tx));
     HostModule::new("herdr")
         .declarations(DECLARATIONS)
         .async_function("exec", |a| {
@@ -1103,49 +1129,61 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             crate::sound::play(a.string(0)?);
             Ok(HostValue::Null)
         })
-        .function("run", |a| {
-            let name = a.string(0)?.to_owned();
-            let args = a.get(1).map(from_host).unwrap_or(Value::Null);
-            if let Some(command) = crate::commands::find(&name) {
-                crate::commands::validate_args(command, &args).map_err(HostError::new)?;
-            }
-            let final_kill = (name == "terminal.kill").then(|| FINAL_KILLS.with_borrow(Clone::clone)).flatten();
-            if let Some((core, deadline)) = final_kill {
-                if let Err(error) = core.call_timeout(&name, args, deadline.saturating_duration_since(std::time::Instant::now())) {
-                    tracing::warn!("final terminal.kill: {error:#}");
+        .function("run", {
+            let host = host.clone();
+            move |a| {
+                let name = a.string(0)?.to_owned();
+                let args = a.get(1).map(from_host).unwrap_or(Value::Null);
+                if let Some(command) = crate::commands::find(&name) {
+                    crate::commands::validate_args(command, &args).map_err(HostError::new)?;
                 }
-            } else {
-                request(Request::Run { name, args });
+                let final_kill = (name == "terminal.kill").then(|| FINAL_KILLS.with_borrow(Clone::clone)).flatten();
+                if let Some((core, deadline)) = final_kill {
+                    if let Err(error) = core.call_timeout(&name, args, deadline.saturating_duration_since(std::time::Instant::now())) {
+                        tracing::warn!("final terminal.kill: {error:#}");
+                    }
+                } else {
+                    host.request(Request::Run { name, args });
+                }
+                Ok(HostValue::Null)
             }
-            Ok(HostValue::Null)
         })
-        .function("spaces", reader(reads.clone(), "spaces", |s| &s.spaces))
-        .function("machines", reader(reads.clone(), "machines", |s| &s.machines))
-        .function("agents", reader(reads.clone(), "agents", |s| &s.agents))
-        .function("panes", reader(reads.clone(), "panes", |s| &s.panes))
-        .function("setAgentOrder", |a| {
-            AGENT_ORDER.with(|s| *s.borrow_mut() = strings(a.get(0)));
-            Ok(HostValue::Null)
+        .function("spaces", reader(host.clone(), reads.clone(), "spaces", |s| &s.spaces))
+        .function("machines", reader(host.clone(), reads.clone(), "machines", |s| &s.machines))
+        .function("agents", reader(host.clone(), reads.clone(), "agents", |s| &s.agents))
+        .function("panes", reader(host.clone(), reads.clone(), "panes", |s| &s.panes))
+        .function("setAgentOrder", {
+            let host = host.clone();
+            move |a| {
+                *host.agent_order.borrow_mut() = strings(a.get(0));
+                Ok(HostValue::Null)
+            }
         })
-        .function("setWindowTitle", |a| {
-            let title = match a.get(0) {
-                Some(v) if !v.is_null() => Some(a.string(0)?.to_owned()),
-                _ => None,
-            };
-            request(Request::SetWindowTitle(title));
-            Ok(HostValue::Null)
+        .function("setWindowTitle", {
+            let host = host.clone();
+            move |a| {
+                let title = match a.get(0) {
+                    Some(v) if !v.is_null() => Some(a.string(0)?.to_owned()),
+                    _ => None,
+                };
+                host.request(Request::SetWindowTitle(title));
+                Ok(HostValue::Null)
+            }
         })
-        .function("setBadge", |a| {
-            let text = match a.get(0) {
-                Some(v) if !v.is_null() => Some(a.string(0)?.to_owned()),
-                _ => None,
-            };
-            request(Request::SetBadge(text));
-            Ok(HostValue::Null)
+        .function("setBadge", {
+            let host = host.clone();
+            move |a| {
+                let text = match a.get(0) {
+                    Some(v) if !v.is_null() => Some(a.string(0)?.to_owned()),
+                    _ => None,
+                };
+                host.request(Request::SetBadge(text));
+                Ok(HostValue::Null)
+            }
         })
-        .function("terminals", reader(reads.clone(), "terminals", |s| &s.terminals))
-        .function("focused", reader(reads.clone(), "focused", |s| &s.focused))
-        .function("layout", reader(reads.clone(), "layout", |s| &s.layout))
+        .function("terminals", reader(host.clone(), reads.clone(), "terminals", |s| &s.terminals))
+        .function("focused", reader(host.clone(), reads.clone(), "focused", |s| &s.focused))
+        .function("layout", reader(host.clone(), reads.clone(), "layout", |s| &s.layout))
         .function("layouts", |_| Ok(to_host(&json!(crate::window::layout_names()))))
         .function("commands", |_| {
             let list: Vec<Value> = crate::commands::COMMANDS
@@ -1157,41 +1195,50 @@ fn module(inst: Instance, copy: u64) -> HostModule {
                 .collect();
             Ok(to_host(&Value::Array(list)))
         })
-        .function("window", reader(reads.clone(), "window", |s| &s.window))
+        .function("window", reader(host.clone(), reads.clone(), "window", |s| &s.window))
         .function("theme", |_| Ok(to_host(&serde_json::to_value(&*crate::settings::theme()).unwrap_or(Value::Null))))
         .function("settings", |_| Ok(to_host(&serde_json::to_value(&*crate::settings::get()).unwrap_or(Value::Null))))
         .function("keys", |_| {
             let list: Vec<Value> = crate::keys::listing().into_iter().map(|(s, k, a)| json!({ "section": s, "keys": k, "action": a })).collect();
             Ok(to_host(&Value::Array(list)))
         })
-        .function("openOverlay", |a| {
-            let mut spec = from_host(a.value(0)?);
-            if spec.get("mod").is_none()
-                && let Some(old) = spec.get("piece").cloned()
-            {
-                spec["mod"] = old;
+        .function("openOverlay", {
+            let host = host.clone();
+            move |a| {
+                let mut spec = from_host(a.value(0)?);
+                if spec.get("mod").is_none()
+                    && let Some(old) = spec.get("piece").cloned()
+                {
+                    spec["mod"] = old;
+                }
+                if spec.get("mod").and_then(Value::as_str).is_none() && !spec.get("layout").is_some_and(Value::is_object) {
+                    return Err(HostError::new("openOverlay needs { mod: \"<folder>\" } or { layout: {...} }"));
+                }
+                let id = new_overlay_id();
+                host.request(Request::OpenOverlay { id: id.clone(), spec });
+                Ok(id.into())
             }
-            if spec.get("mod").and_then(Value::as_str).is_none() && !spec.get("layout").is_some_and(Value::is_object) {
-                return Err(HostError::new("openOverlay needs { mod: \"<folder>\" } or { layout: {...} }"));
+        })
+        .function("closeOverlay", {
+            let host = host.clone();
+            move |a| {
+                host.request(Request::CloseOverlay { id: a.string(0)?.to_owned() });
+                Ok(HostValue::Null)
             }
-            let id = new_overlay_id();
-            request(Request::OpenOverlay { id: id.clone(), spec });
-            Ok(id.into())
         })
-        .function("closeOverlay", |a| {
-            request(Request::CloseOverlay { id: a.string(0)?.to_owned() });
-            Ok(HostValue::Null)
-        })
-        .function("notify", |a| {
-            let id = new_overlay_id();
-            let n = from_host(a.value(0)?);
-            request(Request::OpenOverlay { id: id.clone(), spec: json!({ "kind": "toast", "notification": n }) });
-            Ok(id.into())
+        .function("notify", {
+            let host = host.clone();
+            move |a| {
+                let id = new_overlay_id();
+                let n = from_host(a.value(0)?);
+                host.request(Request::OpenOverlay { id: id.clone(), spec: json!({ "kind": "toast", "notification": n }) });
+                Ok(id.into())
+            }
         })
         .function("placement", {
             let float = props.get("float").and_then(Value::as_str).map(str::to_owned);
             let reads = reads.clone();
-            move |_| Ok(float.as_ref().map_or(HostValue::Null, |id| read(&reads, "floats", |s| s.floats.get(id).unwrap_or(&Value::Null))))
+            move |_| Ok(float.as_ref().map_or(HostValue::Null, |id| host.read(&reads, "floats", |s| s.floats.get(id).unwrap_or(&Value::Null))))
         })
         .function("props", move |_| Ok(to_host(&props)))
         .function("shared", |a| {
@@ -1264,45 +1311,44 @@ pub fn install_check_policy() {
 }
 
 /// What mods may touch, and the `herdr` module they import.
-pub fn install_policy() -> async_channel::Receiver<Request> {
+pub fn install_policy() {
     gpui_shell::policy::update_default(|p| {
         p.with_capabilities(capabilities())
-            .with_host_module(module(Instance { name: String::new(), props: Value::Null }, 0))
+            .with_host_module(module(Host::detached(), Instance { name: String::new(), props: Value::Null }, 0))
             .expect("herdr module is valid")
     });
-    let (tx, rx) = async_channel::unbounded();
-    let _ = REQUESTS.set(tx);
-    rx
 }
 
-/// Gives the next mod copy to load a policy of its own: its `herdr` module
-/// (its props, its identity) and its localStorage file. The shell hands every
-/// view a copy of the default that *shares* modules and storage, so each copy
-/// needs a fresh default rather than an edit of the old one.
-/// Readies the next load of `inst`; returns the copy's number (for commands).
-pub fn prepare_load(inst: &Instance) -> u64 {
-    let copy = COPY_SEQ.with(|s| {
-        s.set(s.get() + 1);
-        s.get()
-    });
-    let dir = app_dir().join("data").join(&inst.name);
-    let _ = std::fs::create_dir_all(&dir);
-    let file = if inst.props.is_null() {
-        "store.json".to_owned()
-    } else {
-        use std::hash::{Hash, Hasher};
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        inst.props.to_string().hash(&mut h);
-        format!("store-{:016x}.json", h.finish())
-    };
-    let policy = gpui_shell::policy::Policy::new()
-        .with_application(inst.key())
-        .with_capabilities(capabilities())
-        .with_storage_path(dir.join(file))
-        .with_host_module(module(inst.clone(), copy))
-        .expect("herdr module is valid");
-    gpui_shell::policy::set_default(policy);
-    copy
+impl Host {
+    /// Gives the next mod copy to load a policy of its own: its `herdr` module
+    /// (its props, its identity) and its localStorage file. The shell hands every
+    /// view a copy of the default that *shares* modules and storage, so each copy
+    /// needs a fresh default rather than an edit of the old one.
+    /// Readies the next load of `inst`; returns the copy's number (for commands).
+    pub fn prepare_load(self: &Rc<Self>, inst: &Instance) -> u64 {
+        let copy = COPY_SEQ.with(|s| {
+            s.set(s.get() + 1);
+            s.get()
+        });
+        let dir = app_dir().join("data").join(&inst.name);
+        let _ = std::fs::create_dir_all(&dir);
+        let file = if inst.props.is_null() {
+            "store.json".to_owned()
+        } else {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            inst.props.to_string().hash(&mut h);
+            format!("store-{:016x}.json", h.finish())
+        };
+        let policy = gpui_shell::policy::Policy::new()
+            .with_application(inst.key())
+            .with_capabilities(capabilities())
+            .with_storage_path(dir.join(file))
+            .with_host_module(module(self.clone(), inst.clone(), copy))
+            .expect("herdr module is valid");
+        gpui_shell::policy::set_default(policy);
+        copy
+    }
 }
 
 #[cfg(test)]
@@ -1412,53 +1458,54 @@ mod tests {
     #[test]
     fn selection_snapshots_survive_core_refresh() {
         std::thread::spawn(|| {
+            let host = Host::detached();
             let list = json!([{"address":"t1"}, {"address":"t2"}]);
-            publish_terminals(list.clone());
+            host.publish_terminals(list.clone());
             let selection = json!({"start":{"row":5,"col":2},"end":{"row":1,"col":8}});
-            publish_selection("t1", selection.clone());
-            publish_terminals(list);
-            SNAPSHOT.with_borrow(|s| {
-                assert_eq!(s.terminals[0]["selection"], selection);
-                assert_eq!(s.terminals[1]["selection"], Value::Null);
-            });
-            publish_selection("t1", Value::Null);
-            SNAPSHOT.with_borrow(|s| assert_eq!(s.terminals[0]["selection"], Value::Null));
+            host.publish_selection("t1", selection.clone());
+            host.publish_terminals(list);
+            assert_eq!(host.snapshot.borrow().terminals[0]["selection"], selection);
+            assert_eq!(host.snapshot.borrow().terminals[1]["selection"], Value::Null);
+            host.publish_selection("t1", Value::Null);
+            assert_eq!(host.snapshot.borrow().terminals[0]["selection"], Value::Null);
         }).join().unwrap();
     }
 
     #[test]
     fn equal_snapshots_do_not_refresh_readers() {
         std::thread::spawn(|| {
+            let host = Host::detached();
             let reads = Rc::new(RefCell::new(LiveReads::default()));
-            LIVE_READS.with_borrow_mut(|copies| { copies.insert(1, Rc::downgrade(&reads)); });
-            read(&reads, "agents", |s| &s.agents);
-            assert!(!snapshot_changed(1));
-            assert!(!publish_agents(json!([])));
-            assert!(!snapshot_changed(1));
-            assert!(publish_terminals(json!([{"address":"t1"}])));
-            assert!(!snapshot_changed(1));
-            assert!(publish_agents(json!([{"address":"t1","status":"working"}])));
-            assert!(snapshot_changed(1));
-            assert!(!snapshot_changed(1));
-            assert!(!publish_agents(json!([{"address":"t1","status":"working"}])));
-            assert!(!snapshot_changed(1));
+            host.live_reads.borrow_mut().insert(1, Rc::downgrade(&reads));
+            host.read(&reads, "agents", |s| &s.agents);
+            assert!(!host.snapshot_changed(1));
+            assert!(!host.publish_agents(json!([])));
+            assert!(!host.snapshot_changed(1));
+            assert!(host.publish_terminals(json!([{"address":"t1"}])));
+            assert!(!host.snapshot_changed(1));
+            assert!(host.publish_agents(json!([{"address":"t1","status":"working"}])));
+            assert!(host.snapshot_changed(1));
+            assert!(!host.snapshot_changed(1));
+            assert!(!host.publish_agents(json!([{"address":"t1","status":"working"}])));
+            assert!(!host.snapshot_changed(1));
             drop(reads);
-            assert!(!snapshot_changed(1));
+            assert!(!host.snapshot_changed(1));
         }).join().unwrap();
     }
 
     #[test]
     fn loading_copies_reclaims_closed_command_channels_without_dispatch() {
         std::thread::spawn(|| {
+            let host = Host::detached();
             let inst = Instance { name: "test".into(), props: Value::Null };
-            let live = module(inst.clone(), 1);
+            let live = module(host.clone(), inst.clone(), 1);
             for copy in 2..102 {
-                drop(module(inst.clone(), copy));
-                COMMANDS.with_borrow(|commands| assert!(commands.len() <= 2));
+                drop(module(host.clone(), inst.clone(), copy));
+                assert!(host.commands.borrow().len() <= 2);
             }
             drop(live);
-            let last = module(inst, 102);
-            COMMANDS.with_borrow(|commands| assert_eq!(commands.len(), 1));
+            let last = module(host.clone(), inst, 102);
+            assert_eq!(host.commands.borrow().len(), 1);
             drop(last);
         }).join().unwrap();
     }
@@ -1473,25 +1520,24 @@ mod tests {
         let (first_tx, first) = async_channel::unbounded();
         let (second_tx, second) = async_channel::unbounded();
         let (hidden_tx, hidden) = async_channel::unbounded();
-        COMMANDS.with_borrow_mut(|c| *c = vec![
+        let host = Host::detached();
+        *host.commands.borrow_mut() = vec![
             (1, "same-mod".into(), first_tx),
             (2, "same-mod".into(), second_tx),
             (3, "same-mod".into(), hidden_tx),
-        ]);
-        set_shown_copies([1, 2].into());
-        assert!(send_command_to(2, "focus"));
+        ];
+        host.set_shown_copies([1, 2].into());
+        assert!(host.send_command_to(2, "focus"));
         assert_eq!(second.try_recv().unwrap(), "focus");
         assert!(first.is_empty());
         assert!(hidden.is_empty());
-        assert!(!send_command_to(3, "focus"));
-        assert!(!send_command_to(99, "focus"));
+        assert!(!host.send_command_to(3, "focus"));
+        assert!(!host.send_command_to(99, "focus"));
         // Existing mod key bindings still broadcast to every shown copy.
-        assert!(send_command("same-mod", "existing-key"));
+        assert!(host.send_command("same-mod", "existing-key"));
         assert_eq!(first.try_recv().unwrap(), "existing-key");
         assert_eq!(second.try_recv().unwrap(), "existing-key");
         assert!(hidden.is_empty());
-        COMMANDS.with_borrow_mut(Vec::clear);
-        set_shown_copies(Default::default());
     }
 
     #[cfg(unix)]
@@ -1573,14 +1619,13 @@ mod tests {
     #[test]
     fn navigation_follows_mod_order() {
         let available = || vec!["t1".into(), "t2".into(), "t3".into()];
-        AGENT_ORDER.with(|s| s.borrow_mut().clear());
-        assert_eq!(agent_order(available()), available());
-        AGENT_ORDER.with(|s| *s.borrow_mut() = vec!["t3".into(), "gone".into(), "t1".into(), "t3".into()]);
-        assert_eq!(agent_order(available()), vec!["t3", "t1", "t2"]);
-        assert!(agent_order(Vec::new()).is_empty());
-        AGENT_ORDER.with(|s| *s.borrow_mut() = vec!["t2".into(), "t1".into(), "t3".into()]);
-        assert_eq!(agent_order(available()), vec!["t2", "t1", "t3"]);
-        AGENT_ORDER.with(|s| s.borrow_mut().clear());
+        let host = Host::detached();
+        assert_eq!(host.agent_order(available()), available());
+        *host.agent_order.borrow_mut() = vec!["t3".into(), "gone".into(), "t1".into(), "t3".into()];
+        assert_eq!(host.agent_order(available()), vec!["t3", "t1", "t2"]);
+        assert!(host.agent_order(Vec::new()).is_empty());
+        *host.agent_order.borrow_mut() = vec!["t2".into(), "t1".into(), "t3".into()];
+        assert_eq!(host.agent_order(available()), vec!["t2", "t1", "t3"]);
     }
 
     #[test]

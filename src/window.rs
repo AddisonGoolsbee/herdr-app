@@ -317,7 +317,7 @@ fn out_of_memory(error: &anyhow::Error) -> bool {
 
 struct Copy {
     inst: Instance,
-    /// Its number for commands (`mods::prepare_load`); 0 if it never loaded.
+    /// Its number for commands (`mods::Host::prepare_load`); 0 if it never loaded.
     id: u64,
     root: Option<Entity<ShellRoot>>,
     _watch: Option<Watcher>,
@@ -383,6 +383,8 @@ struct Watched {
 
 pub struct AppWindow {
     core: Arc<Core>,
+    /// This window as its mods see it.
+    host: Rc<mods::Host>,
     runtime: Option<Rc<ShellRuntime>>,
     restarting_mods: bool,
     load_recovery: Option<Instant>,
@@ -503,20 +505,22 @@ pub struct AppWindow {
 }
 
 impl AppWindow {
-    pub fn new(core: Arc<Core>, requests: async_channel::Receiver<Request>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(core: Arc<Core>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let file_events = crate::files::watch(&mods::app_dir(), #[cfg(test)] cx.background_executor().clone());
-        Self::with_file_events(core, requests, file_events, window, cx)
+        Self::with_file_events(core, file_events, window, cx)
     }
 
-    fn with_file_events(core: Arc<Core>, requests: async_channel::Receiver<Request>, file_events: Option<crate::files::FileEvents>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn with_file_events(core: Arc<Core>, file_events: Option<crate::files::FileEvents>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let runtime = ShellRuntime::new(cx).map_err(|e| tracing::error!("script runtime failed, mods are off: {e:#}")).ok();
         if let (Some(runtime), Some(events)) = (&runtime, &file_events) {
             runtime.set_source_revision_provider(events.revision_provider());
         }
         mods::note_fonts(cx);
         let seen = std::fs::read_to_string(file("seen.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        let (host, requests) = mods::Host::new();
         let mut w = AppWindow {
             core,
+            host,
             runtime,
             restarting_mods: false,
             load_recovery: None,
@@ -1417,7 +1421,7 @@ impl AppWindow {
     /// The mod listing agents chooses navigation order; model order is the fallback.
     fn agent_order(&self) -> Vec<String> {
         let m = &self.model;
-        mods::agent_order(m.all_addresses().into_iter().filter(|a| m.status(a).is_some()).collect())
+        self.host.agent_order(m.all_addresses().into_iter().filter(|a| m.status(a).is_some()).collect())
     }
 
     /// The agent an agent block shows: the chosen one while it lives, else the
@@ -1509,15 +1513,15 @@ impl AppWindow {
             let rec = self.live.get(&address);
             let dim = |k: &str, d: u64| rec.and_then(|r| r.get(k)).and_then(Value::as_u64).unwrap_or(d) as u16;
             let size_hint = (dim("cols", 120), dim("rows", 40));
-            let view = cx.new(|cx| TerminalView::attach(self.core.clone(), address.clone(), size_hint, cx));
+            let view = cx.new(|cx| TerminalView::attach(self.core.clone(), self.host.clone(), address.clone(), size_hint, cx));
             self.tell_term(&view, &address, cx);
-            mods::track_pane_view(id.clone(), &view);
+            self.host.track_pane_view(id.clone(), &view);
             let (block, addr) = (id.clone(), address.clone());
             let sub = cx.subscribe_in(&view, window, move |this, _, ev: &TerminalEvent, window, cx| match ev {
                 TerminalEvent::Peek(address) => this.peek_terminal(address, window, cx),
                 TerminalEvent::TitleChanged => this.publish(cx),
                 TerminalEvent::ScrollChanged => {
-                    mods::panes_scrolled();
+                    this.host.panes_scrolled();
                     this.refresh_snapshot_mods(cx);
                 }
                 TerminalEvent::SelectionChanged => this.publish_selection(&addr, window, cx),
@@ -1728,7 +1732,7 @@ impl AppWindow {
 
     fn publish_selection(&self, address: &str, window: &Window, cx: &mut Context<Self>) {
         let selection = self.shown_terminal_view(address, window, cx).ok().and_then(|view| view.read(cx).selection());
-        let changed = mods::publish_selection(address, json!(selection));
+        let changed = self.host.publish_selection(address, json!(selection));
         self.publish_focused_selection(window, cx);
         if changed {
             self.refresh_snapshot_mods(cx);
@@ -1737,7 +1741,7 @@ impl AppWindow {
 
     fn publish_focused_selection(&self, window: &Window, cx: &mut Context<Self>) {
         let selection = self.focused_terminal(window, cx).and_then(|t| t.view.read(cx).selection());
-        if mods::publish_focused_selection(json!(selection)) {
+        if self.host.publish_focused_selection(json!(selection)) {
             self.refresh_snapshot_mods(cx);
         }
     }
@@ -1777,7 +1781,7 @@ impl AppWindow {
             copy.error = Some(format!("no mod folder ~/.config/herdr-app/mods/{}", copy.inst.name));
             return copy;
         };
-        copy.id = mods::prepare_load(&copy.inst);
+        copy.id = self.host.prepare_load(&copy.inst);
         self.mod_stamps.borrow_mut().entry(copy.inst.name.clone()).or_insert_with(|| crate::files::mod_stamp(&folder.dir));
         match runtime.try_load(&folder.dir, window, cx) {
             Ok(root) => {
@@ -1810,7 +1814,7 @@ impl AppWindow {
     }
 
     fn refresh_snapshot_mods(&self, cx: &mut Context<Self>) {
-        self.refresh_mods_matching(mods::snapshot_changed, cx);
+        self.refresh_mods_matching(|copy| self.host.snapshot_changed(copy), cx);
     }
 
     fn refresh_mods_matching(&self, changed: impl Fn(u64) -> bool, cx: &mut Context<Self>) {
@@ -1900,13 +1904,13 @@ impl AppWindow {
         let machines = self.documents.iter().map(|(name, slot)| json!({
             "name": (!name.is_empty()).then_some(name), "layout": slot.layout(),
         })).collect();
-        let mut changed = mods::publish_machines(Value::Array(machines));
-        changed |= mods::publish_spaces(Value::Array(spaces));
-        changed |= mods::publish_agents(Value::Array(agents));
-        changed |= mods::publish_panes(Value::Array(panes));
-        changed |= mods::publish_focused(focused.unwrap_or(Value::Null));
-        changed |= mods::publish_floats(self.float_placements());
-        changed |= mods::publish_layout(&self.chrome);
+        let mut changed = self.host.publish_machines(Value::Array(machines));
+        changed |= self.host.publish_spaces(Value::Array(spaces));
+        changed |= self.host.publish_agents(Value::Array(agents));
+        changed |= self.host.publish_panes(Value::Array(panes));
+        changed |= self.host.publish_focused(focused.unwrap_or(Value::Null));
+        changed |= self.host.publish_floats(self.float_placements());
+        changed |= self.host.publish_layout(&self.chrome);
         if changed {
             self.refresh_snapshot_mods(cx);
         }
@@ -2166,7 +2170,7 @@ impl AppWindow {
         self.live = live;
         self.closing_terminals.retain(|addr, completed| !*completed || self.live.contains_key(addr));
         // A new sub-agent changes only this list; mods that show teams need to redraw.
-        let terminals_changed = mods::publish_terminals(list);
+        let terminals_changed = self.host.publish_terminals(list);
         self.tend_terminals(true, window, cx);
         if terminals_changed {
             self.refresh_snapshot_mods(cx);
@@ -2968,7 +2972,7 @@ impl AppWindow {
         let Some(command) = crate::commands::find(name) else {
             // `<mod>.<command>` goes to that mod's nextCommand().
             if let Some((m, c)) = name.split_once('.')
-                && mods::send_command(m, c)
+                && self.host.send_command(m, c)
             {
                 return json!({ "ok": true });
             }
@@ -3693,7 +3697,7 @@ impl AppWindow {
     /// Its copy gets `focus` from `nextCommand()`.
     fn hand_keyboard(&self) {
         if let Some(copy) = self.focused_block.as_ref().and_then(|b| self.copies.get(b)) {
-            mods::send_command_to(copy.id, "focus");
+            self.host.send_command_to(copy.id, "focus");
         }
     }
 
@@ -3874,10 +3878,10 @@ impl AppWindow {
         }), window, cx);
     }
 
-    /// Which copies are on screen, for `<mod>.<command>` (`mods::send_command`).
+    /// Which copies are on screen, for `<mod>.<command>` (`mods::Host::send_command`).
     fn publish_shown_copies(&self) {
         let (_, shown) = self.visible();
-        mods::set_shown_copies(shown.iter().filter_map(|(s, i)| self.copies.get(s).filter(|c| c.inst == *i)).map(|c| c.id).collect());
+        self.host.set_shown_copies(shown.iter().filter_map(|(s, i)| self.copies.get(s).filter(|c| c.inst == *i)).map(|c| c.id).collect());
     }
 
     /// Closes an overlay; a kept window stays closed on the next start too.
@@ -4082,6 +4086,7 @@ impl AppWindow {
         if active != self.window_active {
             self.window_active = active;
             if active {
+                self.host.front();
                 self.sync(window, cx);
             } else {
                 self.looked.clear();
@@ -4089,7 +4094,7 @@ impl AppWindow {
             // Tell mods now: render publishes window() too, but a mod it refreshes
             // waits for another frame, which an idle window that just lost focus
             // may not draw for a long time.
-            if mods::publish_window(self.window_json(window)) {
+            if self.host.publish_window(self.window_json(window)) {
                 self.refresh_snapshot_mods(cx);
             }
         }
@@ -5222,7 +5227,7 @@ impl Render for AppWindow {
         self.tick_floats(window);
         self.apply_titlebar(window);
         self.apply_blur(window);
-        if mods::publish_window(self.window_json(window)) {
+        if self.host.publish_window(self.window_json(window)) {
             self.refresh_snapshot_mods(cx);
         }
         let focused = self.focused_path(window, cx);
@@ -6076,7 +6081,7 @@ mod tests {
 
     /// Runs `window::tests::<name>` alone in a test process of its own, on a
     /// fresh app home: a window takes process-wide things (the app home, the
-    /// mods' request channel) that tests beside it would otherwise share.
+    /// list of windows) that tests beside it would otherwise share.
     fn in_own_process(name: &str) {
         let home = crate::test_tmp().join(format!("herdr-window-test-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
@@ -6116,10 +6121,10 @@ mod tests {
         std::fs::create_dir_all(home.join("layouts")).unwrap();
         std::fs::write(home.join("layouts/test.json"), layout.to_string()).unwrap();
         cx.update(crate::mods::init);
-        let requests = crate::mods::install_policy();
+        crate::mods::install_policy();
         crate::mods::set_shared("layout".into(), json!("test"));
         crate::mods::set_shared("frame.welcomed".into(), json!("test"));
-        let (view, cx) = cx.add_window_view(|window, cx| super::AppWindow::with_file_events(core, requests, Some(crate::files::FileEvents::for_test(home.clone())), window, cx));
+        let (view, cx) = cx.add_window_view(|window, cx| super::AppWindow::with_file_events(core, Some(crate::files::FileEvents::for_test(home.clone())), window, cx));
         assert_eq!(view.update(cx, |this, _| this.layout_name.clone()), "test");
         (view, cx)
     }
