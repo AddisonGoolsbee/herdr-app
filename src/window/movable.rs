@@ -23,54 +23,55 @@ pub struct WinDrag {
 
 // ---- windows.json: spots by key, and the kept windows of each layout
 
-fn path() -> PathBuf {
-    file("windows.json")
+fn path(id: &str) -> PathBuf {
+    crate::windows::dir(id).join("windows.json")
 }
 
-fn read() -> Value {
-    std::fs::read_to_string(path()).ok().and_then(|s| serde_json::from_str(&s).ok()).filter(Value::is_object).unwrap_or_else(|| json!({}))
+fn read(id: &str) -> Value {
+    std::fs::read_to_string(path(id)).ok().and_then(|s| serde_json::from_str(&s).ok()).filter(Value::is_object).unwrap_or_else(|| json!({}))
 }
 
-fn edit(f: impl FnOnce(&mut Value)) {
-    let mut v = read();
+fn edit(id: &str, f: impl FnOnce(&mut Value)) {
+    let mut v = read(id);
     f(&mut v);
     if let Ok(s) = serde_json::to_string_pretty(&v) {
-        let _ = crate::persist::write_atomic(&path(), s + "\n");
+        let _ = std::fs::create_dir_all(crate::windows::dir(id));
+        let _ = crate::persist::write_atomic(&path(id), s + "\n");
     }
 }
 
-pub fn place_of(key: &str) -> Option<Point<Pixels>> {
-    let p = read().get("places")?.get(key)?.as_array()?.clone();
+pub fn place_of(id: &str, key: &str) -> Option<Point<Pixels>> {
+    let p = read(id).get("places")?.get(key)?.as_array()?.clone();
     Some(point(px(p.first()?.as_f64()? as f32), px(p.get(1)?.as_f64()? as f32)))
 }
 
-fn remember(key: &str, at: Point<Pixels>) {
-    edit(|v| v["places"][key] = json!([f32::from(at.x).round(), f32::from(at.y).round()]));
+fn remember(id: &str, key: &str, at: Point<Pixels>) {
+    edit(id, |v| v["places"][key] = json!([f32::from(at.x).round(), f32::from(at.y).round()]));
 }
 
-pub fn keep(layout: &str, key: &str, spec: &Value) {
-    edit(|v| v["kept"][layout][key] = spec.clone());
+pub fn keep(id: &str, layout: &str, key: &str, spec: &Value) {
+    edit(id, |v| v["kept"][layout][key] = spec.clone());
 }
 
-pub fn forget(layout: &str, key: &str) {
-    if read().get("kept").and_then(|k| k.get(layout)).and_then(|l| l.get(key)).is_none() {
+pub fn forget(id: &str, layout: &str, key: &str) {
+    if read(id).get("kept").and_then(|k| k.get(layout)).and_then(|l| l.get(key)).is_none() {
         return;
     }
-    edit(|v| {
+    edit(id, |v| {
         if let Some(l) = v["kept"].get_mut(layout).and_then(Value::as_object_mut) {
             l.remove(key);
         }
     });
 }
 
-fn kept(layout: &str) -> Vec<Value> {
-    read().get("kept").and_then(|k| k.get(layout)).and_then(Value::as_object).map(|l| l.values().cloned().collect()).unwrap_or_default()
+fn kept(id: &str, layout: &str) -> Vec<Value> {
+    read(id).get("kept").and_then(|k| k.get(layout)).and_then(Value::as_object).map(|l| l.values().cloned().collect()).unwrap_or_default()
 }
 
 impl AppWindow {
     /// The windows a layout keeps, reopened (at start, or on switching to it).
     pub(super) fn open_kept_windows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        for spec in kept(&self.layout_name) {
+        for spec in kept(&self.id, &self.layout_name) {
             self.open_overlay(mods::new_overlay_id(), spec, window, cx);
         }
     }
@@ -177,7 +178,7 @@ impl AppWindow {
         if let Some(o) = self.overlays.iter_mut().find(|o| o.id == d.id) {
             o.place = Some(at);
             if let Some(k) = &o.key {
-                remember(k, at);
+                remember(&self.id, k, at);
             }
         }
         true

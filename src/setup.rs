@@ -92,7 +92,7 @@ impl Setup {
             Ok(core) => match crate::hc::check(&core.hello) {
                 Ok(()) => {
                     window.remove_window();
-                    crate::open_main(core, cx);
+                    crate::windows::open(core, crate::windows::MAIN, cx);
                     return;
                 }
                 Err(m) => {

@@ -200,13 +200,14 @@ pub(crate) fn layout_names() -> Vec<String> {
     names
 }
 
-fn state_path(name: &str) -> PathBuf {
-    file(&format!("layouts/.state/{name}.json"))
+/// Where the window `id` keeps the clicks on a layout.
+fn state_path(id: &str, name: &str) -> PathBuf {
+    crate::windows::dir(id).join(format!("layouts/.state/{name}.json"))
 }
 
 /// The clicks on a layout (layout_sync.rs), none if unreadable.
-fn read_state(name: &str) -> layout_sync::State {
-    std::fs::read_to_string(state_path(name)).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+fn read_state(id: &str, name: &str) -> layout_sync::State {
+    std::fs::read_to_string(state_path(id, name)).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
 }
 
 fn state_text(s: &layout_sync::State) -> String {
@@ -263,7 +264,7 @@ fn install_layouts() {
     }
 }
 
-fn clone_layout(name: &str, to: &str) -> std::io::Result<()> {
+fn clone_layout(id: &str, name: &str, to: &str) -> std::io::Result<()> {
     if !mods::valid_name(name) || !mods::valid_name(to) {
         return Err(std::io::Error::other("names use letters, digits, - or _"));
     }
@@ -274,11 +275,11 @@ fn clone_layout(name: &str, to: &str) -> std::io::Result<()> {
     let mut dest = std::fs::OpenOptions::new().write(true).create_new(true).open(layout_path(to))?;
     let result = (|| {
         dest.write_all(text.as_bytes())?;
-        mods::copy_layout_state(&mods::app_dir(), name, to)
+        mods::copy_layout_state(&crate::windows::dir(id), name, to)
     })();
     if result.is_err() {
         let _ = std::fs::remove_file(layout_path(to));
-        let _ = std::fs::remove_file(state_path(to));
+        let _ = std::fs::remove_file(state_path(id, to));
     }
     result
 }
@@ -382,6 +383,8 @@ struct Watched {
 }
 
 pub struct AppWindow {
+    /// Which window this is (`windows.rs`).
+    id: String,
     core: Arc<Core>,
     /// This window as its mods see it.
     host: Rc<mods::Host>,
@@ -416,6 +419,8 @@ pub struct AppWindow {
     model: Model,
     /// Terminal views by block id (panes and chrome terminal blocks).
     terms: HashMap<String, Term>,
+    /// Counts this window's frames, for its terminals.
+    frames: crate::terminal::FrameClock,
     /// Mod copies by slot (block id, `<stack>#header`, or `overlay:<id>`).
     copies: HashMap<String, Copy>,
     overlays: Vec<Overlay>,
@@ -500,18 +505,19 @@ pub struct AppWindow {
     /// Gives the keyboard back when what had it leaves the screen (`restore_focus`).
     _focus_lost: Option<Subscription>,
     /// Remembers where the window is (`place.rs`); the write waiting to settle.
+    place: crate::place::Kept,
     _place: Option<Subscription>,
     place_write: Option<Task<()>>,
 }
 
 impl AppWindow {
-    pub fn new(core: Arc<Core>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(core: Arc<Core>, id: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let file_events = crate::files::watch(&mods::app_dir(), #[cfg(test)] cx.background_executor().clone());
-        Self::with_file_events(core, file_events, window, cx)
+        Self::with_file_events(core, id, file_events, window, cx)
     }
 
-    fn with_file_events(core: Arc<Core>, file_events: Option<crate::files::FileEvents>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let runtime = ShellRuntime::new(cx).map_err(|e| tracing::error!("script runtime failed, mods are off: {e:#}")).ok();
+    fn with_file_events(core: Arc<Core>, id: String, file_events: Option<crate::files::FileEvents>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let runtime = ShellRuntime::new_isolated().map_err(|e| tracing::error!("script runtime failed, mods are off: {e:#}")).ok();
         if let (Some(runtime), Some(events)) = (&runtime, &file_events) {
             runtime.set_source_revision_provider(events.revision_provider());
         }
@@ -542,6 +548,7 @@ impl AppWindow {
             float_leave: HashMap::new(),
             model: Model::default(),
             terms: HashMap::new(),
+            frames: Default::default(),
             copies: HashMap::new(),
             overlays: Vec::new(),
             folders: mods::scan().into_iter().map(|f| (f.id.clone(), f)).collect(),
@@ -578,7 +585,7 @@ impl AppWindow {
                 local.connection(true, None, None);
                 [(String::new(), local)].into()
             },
-            initial_view: std::fs::read_to_string(file("view.json")).ok().and_then(|s| serde_json::from_str(&s).ok()),
+            initial_view: std::fs::read_to_string(crate::windows::dir(&id).join("view.json")).ok().and_then(|s| serde_json::from_str(&s).ok()),
             pointer: Point::default(),
             drag_from: None,
             titlebar_applied: None,
@@ -602,12 +609,14 @@ impl AppWindow {
             focus: cx.focus_handle(),
             _tasks: Vec::new(),
             _focus_lost: None,
+            place: crate::place::Kept::load(&id),
             _place: None,
             place_write: None,
+            id,
         };
         w._focus_lost = Some(cx.on_focus_lost(window, |this, window, cx| this.restore_focus(window, cx)));
         w._place = Some(cx.observe_window_bounds(window, |this, window, cx| {
-            if let Some(t) = crate::place::changed(window, cx) {
+            if let Some(t) = this.place.changed(window, cx) {
                 this.place_write = Some(t);
             }
         }));
@@ -622,8 +631,8 @@ impl AppWindow {
             let _ = closing.update(cx, |this, cx| {
                 this.drain_documents(window, cx);
                 this.close_mods_now(std::time::Instant::now() + Duration::from_millis(250), window, cx);
+                this.save_place(window, cx);
             });
-            crate::place::save(window, cx);
             true
         });
         settings::install_themes();
@@ -1030,7 +1039,7 @@ impl AppWindow {
             fill_ids(&mut chrome, &mut self.model);
         }
         self.file_chrome = chrome.clone();
-        let mut state = read_state(name);
+        let mut state = read_state(&self.id, name);
         if self.layout_file_ok {
             // Clicks on fields the file changed since (an edit while the app
             // was closed or another layout showed, an update) give way.
@@ -1108,7 +1117,7 @@ impl AppWindow {
                 // Coming back from a broken file, the clicks are the saved ones
                 // (what showed meanwhile was only the shipped stand-in).
                 let state = if was_broken {
-                    let mut s = read_state(&self.layout_name);
+                    let mut s = read_state(&self.id, &self.layout_name);
                     s.forget_since_saved(&n);
                     s
                 } else {
@@ -1185,8 +1194,12 @@ impl AppWindow {
             view.preserve_unloaded(saved, |machine| self.documents.get(machine.unwrap_or("")).is_some_and(|s| s.document.is_some()));
         }
         let view = serde_json::to_string_pretty(&view).unwrap_or_default() + "\n";
-        if self.documents.values().any(|s| s.document.is_some()) && view != self.written_view && write_atomic(&file("view.json"), &view) {
-            self.written_view = view;
+        if self.documents.values().any(|s| s.document.is_some()) && view != self.written_view {
+            let dir = crate::windows::dir(&self.id);
+            let _ = std::fs::create_dir_all(&dir);
+            if write_atomic(&dir.join("view.json"), &view) {
+                self.written_view = view;
+            }
         }
     }
 
@@ -1209,11 +1222,11 @@ impl AppWindow {
         if text == self.written_state {
             return;
         }
-        let path = state_path(&self.layout_name);
+        let path = state_path(&self.id, &self.layout_name);
         let ok = if state.is_empty() {
             std::fs::remove_file(&path).is_ok() || !path.exists()
         } else {
-            let _ = std::fs::create_dir_all(file("layouts/.state"));
+            let _ = std::fs::create_dir_all(crate::windows::dir(&self.id).join("layouts/.state"));
             write_atomic(&path, &text)
         };
         if ok {
@@ -1406,6 +1419,11 @@ impl AppWindow {
         });
     }
 
+    /// Writes where the window is now (it is closing).
+    pub(crate) fn save_place(&mut self, window: &Window, cx: &App) {
+        self.place.save(window, cx);
+    }
+
     fn shows_tab(&self) -> bool {
         self.chrome.visible_blocks().iter().any(|n| matches!(n.content(), Some(Content::Context { .. })))
     }
@@ -1513,7 +1531,7 @@ impl AppWindow {
             let rec = self.live.get(&address);
             let dim = |k: &str, d: u64| rec.and_then(|r| r.get(k)).and_then(Value::as_u64).unwrap_or(d) as u16;
             let size_hint = (dim("cols", 120), dim("rows", 40));
-            let view = cx.new(|cx| TerminalView::attach(self.core.clone(), self.host.clone(), address.clone(), size_hint, cx));
+            let view = cx.new(|cx| TerminalView::attach(self.core.clone(), self.host.clone(), self.frames.clone(), address.clone(), size_hint, cx));
             self.tell_term(&view, &address, cx);
             self.host.track_pane_view(id.clone(), &view);
             let (block, addr) = (id.clone(), address.clone());
@@ -3421,7 +3439,7 @@ impl AppWindow {
                 self.save();
                 let name = Self::owned(a, "name").unwrap_or_else(|| self.layout_name.clone());
                 let to = Self::owned(a, "as").unwrap_or_else(|| format!("{name}-copy"));
-                if let Err(e) = clone_layout(&name, &to) {
+                if let Err(e) = clone_layout(&self.id, &name, &to) {
                     return self.fail(format!("cannot clone layout: {e}"));
                 }
                 self.switch_layout(Some(&to), window, cx);
@@ -3502,7 +3520,7 @@ impl AppWindow {
                 if !write_atomic(&layout_path(&name), text) {
                     return self.fail(format!("cannot write layouts/{name}.json"));
                 }
-                let _ = std::fs::remove_file(state_path(&name));
+                let _ = std::fs::remove_file(state_path(&self.id, &name));
                 if name == self.layout_name {
                     self.load_layout(&name);
                     self.apply_look(window, cx);
@@ -3763,7 +3781,7 @@ impl AppWindow {
         };
         let key = spec.get("key").and_then(Value::as_str).filter(|k| !k.is_empty() && kind == OverlayKind::Window).map(str::to_owned);
         // One window per name: opening it again replaces it, in its place.
-        let mut place = key.as_deref().and_then(movable::place_of);
+        let mut place = key.as_deref().and_then(|k| movable::place_of(&self.id, k));
         if let Some(k) = &key
             && let Some(old) = self.overlays.iter().find(|o| o.key.as_ref() == Some(k)).map(|o| (o.id.clone(), o.place))
         {
@@ -3844,9 +3862,9 @@ impl AppWindow {
         });
         if let Some(k) = &key {
             if spec.get("keep").and_then(Value::as_bool) == Some(true) {
-                movable::keep(&self.layout_name, k, &spec);
+                movable::keep(&self.id, &self.layout_name, k, &spec);
             } else {
-                movable::forget(&self.layout_name, k);
+                movable::forget(&self.id, &self.layout_name, k);
             }
         }
         if has_layout {
@@ -3892,7 +3910,7 @@ impl AppWindow {
             return;
         }
         if let Some(k) = self.overlays.iter().find(|o| o.id == id).and_then(|o| o.key.clone()) {
-            movable::forget(&self.layout_name, &k);
+            movable::forget(&self.id, &self.layout_name, &k);
         }
         self.remove_overlay(id, window, cx);
     }
@@ -3929,7 +3947,7 @@ impl AppWindow {
                 let _ = std::fs::rename(file(name), aside(&file(name), "reset"));
             }
         }
-        let _ = std::fs::remove_file(state_path(&self.layout_name));
+        let _ = std::fs::remove_file(state_path(&self.id, &self.layout_name));
         tracing::warn!("escape hatch: {layout} and keys.json set aside as *.reset-<time>");
         self.watched.keys = None;
         install_layouts();
@@ -4199,7 +4217,7 @@ impl AppWindow {
     /// dialogs and windows too (toasts close). Hidden copies start fresh when
     /// shown. Terminals, the core and the layout stay.
     fn restart_mods(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let fresh = match ShellRuntime::replace_default(cx) {
+        let fresh = match ShellRuntime::new_isolated() {
             Ok(fresh) => fresh,
             Err(e) => {
                 tracing::error!("could not start a new script runtime: {e:#}");
@@ -5197,7 +5215,7 @@ impl Render for AppWindow {
         crate::bench::count(&crate::bench::WINDOW);
         let _timed = crate::bench::timed(&crate::bench::WINDOW_US);
         crate::bench::frame_start();
-        crate::terminal::next_frame();
+        self.frames.next_frame();
         window.set_rem_size(px(settings::ui_font_size()));
         // A terminal the person clicked into becomes the focused pane.
         let clicked = self
@@ -6124,7 +6142,7 @@ mod tests {
         crate::mods::install_policy();
         crate::mods::set_shared("layout".into(), json!("test"));
         crate::mods::set_shared("frame.welcomed".into(), json!("test"));
-        let (view, cx) = cx.add_window_view(|window, cx| super::AppWindow::with_file_events(core, Some(crate::files::FileEvents::for_test(home.clone())), window, cx));
+        let (view, cx) = cx.add_window_view(|window, cx| super::AppWindow::with_file_events(core, crate::windows::MAIN.into(), Some(crate::files::FileEvents::for_test(home.clone())), window, cx));
         assert_eq!(view.update(cx, |this, _| this.layout_name.clone()), "test");
         (view, cx)
     }
@@ -7223,6 +7241,97 @@ export default class SystemToast extends View {
             this.sync(window, cx);
         });
         check_handlers(cx);
+    }
+
+    /// Two windows in one process: a mod sees and hears its own window only,
+    /// and each window writes its own files.
+    #[test]
+    fn two_windows_keep_their_mods_and_files_apart() {
+        in_own_process("two_windows");
+    }
+
+    #[gpui::test]
+    fn two_windows(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("two_windows") {
+            return;
+        }
+        // Notes each command it gets, with what its own window says of itself.
+        let probe = r#"import { View, div } from "gpui-kit";
+import { window, shared, setShared, nextCommand } from "herdr";
+
+export default class Probe extends View {
+  init(_props, cx) {
+    cx.spawn(async () => {
+      for (;;) {
+        const command = await nextCommand();
+        setShared("probe.got", [...(shared("probe.got") ?? []), [command, window().active]]);
+      }
+    });
+  }
+  render() {
+    return div();
+  }
+}
+"#;
+        let layout = json!({ "id": "root", "type": "row", "children": [
+            { "id": "probe", "type": "block", "content": { "mod": "probe" } },
+            { "id": "a", "type": "row", "children": [] },
+            { "id": "b", "type": "row", "children": [] }
+        ] });
+        let mut app = cx.clone();
+        let (main, cx) = open_window(cx, "probe", probe, layout);
+        let home = crate::mods::app_dir();
+        let (second, cx2) = app.add_window_view(|window, cx| super::AppWindow::with_file_events(crate::hc::offline(), "2".into(), Some(crate::files::FileEvents::for_test(home.clone())), window, cx));
+        for view in [&main, &second] {
+            view.update(cx, |this, _| {
+                assert_eq!(this.layout_name, "test");
+                assert_eq!(this.copies.values().filter(|c| c.root.is_some()).count(), 1, "window {}: the probe mounts", this.id);
+                assert_eq!(this.copies.values().filter_map(|c| c.error.clone()).collect::<Vec<_>>(), Vec::<String>::new(), "window {}", this.id);
+            });
+        }
+
+        // What the probes noted for a command sent to one window.
+        let ask = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| {
+            crate::mods::set_shared("probe.got".into(), json!([]));
+            assert!(view.update(cx, |this, _| this.host.send_command("probe", "say")));
+            cx.run_until_parked();
+            crate::mods::shared("probe.got").unwrap()
+        };
+        // The focus poll (every 400 ms) has its turn in both windows.
+        let polled = |cx: &mut gpui::VisualTestContext| {
+            cx.executor().advance_clock(std::time::Duration::from_secs(1));
+            cx.run_until_parked();
+        };
+        cx.update(|window, _| window.activate_window());
+        polled(cx);
+        assert_eq!(ask(&main, cx), json!([["say", true]]), "only the main window's probe, in front");
+        assert_eq!(ask(&second, cx), json!([["say", false]]), "only the second window's probe, behind");
+        cx2.update(|window, _| window.activate_window());
+        polled(cx);
+        assert_eq!(ask(&main, cx), json!([["say", false]]));
+        assert_eq!(ask(&second, cx), json!([["say", true]]));
+
+        main.update_in(cx, |this, window, cx| this.run("layout.hide", json!({ "id": "a" }), window, cx));
+        second.update_in(cx2, |this, window, cx| this.run("layout.hide", json!({ "id": "b" }), window, cx));
+        for (view, cx) in [(&main, &mut *cx), (&second, &mut *cx2)] {
+            view.update_in(cx, |this, window, cx| {
+                let kept = json!({ "kind": "window", "key": this.id, "keep": true, "mod": "probe" });
+                this.open_overlay(crate::mods::new_overlay_id(), kept, window, cx);
+                // A window writes its view once the core has handed it the spaces.
+                this.documents.get_mut("").unwrap().document = Some(crate::mirror::Document::capture(&this.model, None));
+                this.save();
+                this.save_place(window, cx);
+            });
+        }
+        let read = |path: std::path::PathBuf| serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(path).unwrap()).unwrap();
+        for (dir, id, hidden) in [(home.clone(), "main", "a"), (home.join("windows/2"), "2", "b")] {
+            assert_eq!(read(dir.join("layouts/.state/test.json"))["nodes"], json!({ hidden: { "hidden": true } }), "window {id}'s clicks");
+            assert_eq!(read(dir.join("windows.json"))["kept"]["test"].as_object().unwrap().keys().collect::<Vec<_>>(), [id], "window {id}'s kept windows");
+            for name in ["view.json", "window.json"] {
+                assert!(dir.join(name).exists(), "window {id}'s {name}");
+            }
+        }
     }
 
     #[test]

@@ -11,7 +11,6 @@ use gpui::*;
 use gpui_base::input::{Input, InputEditorStyle, InputEvent, InputState};
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use std::collections::HashMap;
 use std::future::Future;
@@ -170,7 +169,8 @@ pub struct TerminalView {
     grid: Rc<RefCell<Grid>>,
     focus: FocusHandle,
     was_focused: bool,
-    /// The window frame this terminal was last put on screen in (`FRAME`).
+    /// Its window's frames, and the one this terminal was last put on screen in.
+    frames: FrameClock,
     shown_in: Cell<u64>,
     /// When the person last typed here: output right after is shown at once.
     typed_at: Cell<Option<Instant>>,
@@ -197,11 +197,14 @@ thread_local! {
     static OUTPUT_CLOCK: RefCell<Vec<WeakEntity<TerminalView>>> = const { RefCell::new(Vec::new()) };
 }
 
-/// The window's frame number, counted where the window renders.
-static FRAME: AtomicU64 = AtomicU64::new(0);
+/// A window's frame number, counted where the window renders.
+#[derive(Clone, Default)]
+pub struct FrameClock(Rc<Cell<u64>>);
 
-pub fn next_frame() {
-    FRAME.fetch_add(1, Ordering::Relaxed);
+impl FrameClock {
+    pub fn next_frame(&self) {
+        self.0.set(self.0.get() + 1);
+    }
 }
 
 pub fn flush_output_clock(cx: &mut gpui::App) {
@@ -299,7 +302,7 @@ fn track_mouse_button(buttons: &mut Vec<MouseButton>, action: GhosttyMouseAction
 
 impl TerminalView {
     /// Waits for pane layout before replay, bounded so an unpainted view still attaches.
-    pub fn attach(core: Arc<Core>, host: Rc<crate::mods::Host>, address: String, size_hint: (u16, u16), cx: &mut Context<Self>) -> Self {
+    pub fn attach(core: Arc<Core>, host: Rc<crate::mods::Host>, frames: FrameClock, address: String, size_hint: (u16, u16), cx: &mut Context<Self>) -> Self {
         let attach_deadline = cx.background_executor().now() + Duration::from_millis(100);
         let mut view = TerminalView {
             host,
@@ -339,6 +342,7 @@ impl TerminalView {
             })),
             focus: cx.focus_handle(),
             was_focused: false,
+            frames,
             shown_in: Cell::new(0),
             typed_at: Cell::new(None),
             scrolled: point(0.0, 0.0),
@@ -610,7 +614,7 @@ impl TerminalView {
             self._render_hold = deadline.map(|deadline| (deadline, cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(deadline.saturating_duration_since(Instant::now())).await;
                 let _ = this.update(cx, |this, cx| {
-                    if this.shown_in.get() == FRAME.load(Ordering::Relaxed) {
+                    if this.on_screen_this_frame() {
                         cx.notify();
                     }
                 });
@@ -620,7 +624,7 @@ impl TerminalView {
         // Output in a terminal nobody sees doesn't redraw the window; it's
         // drawn fresh when shown again. Nor does output that changed nothing
         // on screen (an agent spinning its title).
-        if self.shown_in.get() == FRAME.load(Ordering::Relaxed) && self.grid.borrow_mut().vt.shows_change() {
+        if self.on_screen_this_frame() && self.grid.borrow_mut().vt.shows_change() {
             self.redraw_soon(cx);
         }
         open
@@ -652,7 +656,7 @@ impl TerminalView {
 
     /// The window puts this terminal on screen in the frame it's building.
     pub fn mark_shown(&self) {
-        self.shown_in.set(FRAME.load(Ordering::Relaxed));
+        self.shown_in.set(self.frames.0.get());
     }
 
     /// A hidden pane cannot render its focus loss.
@@ -672,7 +676,7 @@ impl TerminalView {
     }
 
     pub fn on_screen_this_frame(&self) -> bool {
-        self.shown_in.get() == FRAME.load(Ordering::Relaxed)
+        self.shown_in.get() == self.frames.0.get()
     }
 
     fn send(&self, bytes: &[u8]) {
@@ -959,7 +963,7 @@ impl TerminalView {
                 if !this.search_open {
                     return None;
                 }
-                if this.shown_in.get() != FRAME.load(Ordering::Relaxed) {
+                if !this.on_screen_this_frame() {
                     return Some(Duration::from_millis(250));
                 }
                 if this.search_query.is_empty() {
@@ -1150,7 +1154,7 @@ impl TerminalView {
                 cx.background_executor().timer(Duration::from_millis(50)).await;
                 let keep = this.update(cx, |this, cx| {
                     if !this.selecting { return false; }
-                    if this.shown_in.get() != FRAME.load(Ordering::Relaxed) {
+                    if !this.on_screen_this_frame() {
                         this.finish_selection(None, cx);
                         return false;
                     }
@@ -2797,7 +2801,7 @@ mod tests {
     #[gpui::test]
     fn attach_errors_do_not_announce_a_terminal_exit(cx: &mut gpui::TestAppContext) {
         use gpui::*;
-        let view = cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), crate::mods::Host::detached(), "remote/t1".into(), (40, 5), cx));
+        let view = cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), crate::mods::Host::detached(), Default::default(), "remote/t1".into(), (40, 5), cx));
         let ends = cx.new(|cx| {
             cx.subscribe(&view, |count: &mut usize, _, event: &super::TerminalEvent, _| {
                 if matches!(event, super::TerminalEvent::Ended) {
@@ -2827,7 +2831,7 @@ mod tests {
     fn terminal_attaches_only_after_its_first_fit(cx: &mut gpui::TestAppContext) {
         use gpui::*;
 
-        let terminal = cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), crate::mods::Host::detached(), "t1".into(), (120, 40), cx));
+        let terminal = cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), crate::mods::Host::detached(), Default::default(), "t1".into(), (120, 40), cx));
         cx.run_until_parked();
         terminal.read_with(cx, |terminal, _| assert!(!terminal.lost, "must not contact the core before layout"));
         terminal.update(cx, |terminal, _| terminal.fit(114, 30, size(px(8.), px(18.)), 1.));
@@ -2842,7 +2846,7 @@ mod tests {
     fn an_unpainted_terminal_attaches_at_its_creation_deadline(cx: &mut gpui::TestAppContext) {
         use gpui::*;
 
-        let terminal = cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), crate::mods::Host::detached(), "t1".into(), (120, 40), cx));
+        let terminal = cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), crate::mods::Host::detached(), Default::default(), "t1".into(), (120, 40), cx));
         cx.run_until_parked();
         cx.executor().advance_clock(std::time::Duration::from_millis(99));
         cx.run_until_parked();
@@ -2859,7 +2863,7 @@ mod tests {
     fn terminal_discards_replay_for_an_outdated_pane_size(cx: &mut gpui::TestAppContext) {
         use gpui::*;
 
-        let terminal = cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), crate::mods::Host::detached(), "t1".into(), (120, 40), cx));
+        let terminal = cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), crate::mods::Host::detached(), Default::default(), "t1".into(), (120, 40), cx));
         let (tx, rx) = async_channel::unbounded();
         terminal.update(cx, |terminal, cx| {
             terminal.fit(114, 30, size(px(8.), px(18.)), 1.);
@@ -2892,7 +2896,7 @@ mod tests {
         }
         cx.update(gpui_base::init);
         let (root, cx) = cx.add_window_view(|_, cx| Root {
-            terminal: cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), crate::mods::Host::detached(), "t1".into(), (40, 5), cx)),
+            terminal: cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), crate::mods::Host::detached(), Default::default(), "t1".into(), (40, 5), cx)),
             text: cx.new(|cx| TextViewState::markdown("Move the pointer over this selectable text.", cx)),
         });
         cx.run_until_parked();
@@ -2936,12 +2940,12 @@ mod tests {
         cx.update(gpui_base::init);
         let (root, cx) = cx.add_window_view(|_, cx| Root {
             first: cx.new(|cx| {
-                let terminal = super::TerminalView::attach(crate::hc::offline(), crate::mods::Host::detached(), "t1".into(), (32, 6), cx);
+                let terminal = super::TerminalView::attach(crate::hc::offline(), crate::mods::Host::detached(), Default::default(), "t1".into(), (32, 6), cx);
                 terminal.grid.borrow_mut().vt.write(b"alpha result");
                 terminal
             }),
             second: cx.new(|cx| {
-                let terminal = super::TerminalView::attach(crate::hc::offline(), crate::mods::Host::detached(), "t2".into(), (32, 6), cx);
+                let terminal = super::TerminalView::attach(crate::hc::offline(), crate::mods::Host::detached(), Default::default(), "t2".into(), (32, 6), cx);
                 terminal.grid.borrow_mut().vt.write(b"beta result");
                 terminal
             }),
@@ -2993,7 +2997,7 @@ mod tests {
 
         cx.update(gpui_base::init);
         let (root, cx) = cx.add_window_view(|_, cx| Root(cx.new(|cx| {
-            let terminal = super::TerminalView::attach(crate::hc::offline(), crate::mods::Host::detached(), "t1".into(), (40, 6), cx);
+            let terminal = super::TerminalView::attach(crate::hc::offline(), crate::mods::Host::detached(), Default::default(), "t1".into(), (40, 6), cx);
             terminal.grid.borrow_mut().vt.write(b"needle appears here");
             terminal
         })));
@@ -3025,7 +3029,7 @@ mod tests {
         use gpui::*;
 
         cx.update(gpui_base::init);
-        let terminal = cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), crate::mods::Host::detached(), "t1".into(), (40, 6), cx));
+        let terminal = cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), crate::mods::Host::detached(), Default::default(), "t1".into(), (40, 6), cx));
         let (_, cx) = cx.add_window_view(|_, _| gpui::Empty);
         cx.update(|window, app| terminal.update(app, |terminal, cx| {
             terminal.open_search(window, cx);
@@ -3052,7 +3056,7 @@ mod tests {
     #[gpui::test]
     fn keyboard_selection_copies_through_the_existing_clipboard(cx: &mut gpui::TestAppContext) {
         use gpui::*;
-        let terminal = cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), crate::mods::Host::detached(), "t1".into(), (20, 3), cx));
+        let terminal = cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), crate::mods::Host::detached(), Default::default(), "t1".into(), (20, 3), cx));
         terminal.update(cx, |terminal, cx| {
             terminal.grid.borrow_mut().vt.write(b"hello world\r\nsecond line");
             cx.write_to_clipboard(ClipboardItem::new_string("untouched".into()));
@@ -3079,7 +3083,7 @@ mod tests {
     fn select_all_waits_for_copy_and_typing_clears_it(cx: &mut gpui::TestAppContext) {
         use gpui::*;
 
-        let terminal = cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), crate::mods::Host::detached(), "t1".into(), (20, 3), cx));
+        let terminal = cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), crate::mods::Host::detached(), Default::default(), "t1".into(), (20, 3), cx));
         let (_, cx) = cx.add_window_view(|_, _| gpui::Empty);
         cx.update(|window, app| {
             app.write_to_clipboard(ClipboardItem::new_string("untouched".into()));
@@ -3147,7 +3151,7 @@ mod tests {
         ]));
         let (root, cx) = cx.add_window_view(|window, cx| Root {
             terminal: cx.new(|cx| {
-                let terminal = super::TerminalView::attach(crate::hc::offline(), crate::mods::Host::detached(), "t1".into(), (40, 6), cx);
+                let terminal = super::TerminalView::attach(crate::hc::offline(), crate::mods::Host::detached(), Default::default(), "t1".into(), (40, 6), cx);
                 terminal.grid.borrow_mut().vt.write(b"terminal selection");
                 terminal
             }),
@@ -3261,7 +3265,7 @@ mod tests {
         let bindings = crate::keys::parse(crate::keys::DEFAULTS).expect("shipped keys parse");
         cx.update(|app| crate::keys::install(bindings, app));
         let (root, cx) = cx.add_window_view(|_, cx| {
-            Root(cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), crate::mods::Host::detached(), "t1".into(), (40, 6), cx)))
+            Root(cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), crate::mods::Host::detached(), Default::default(), "t1".into(), (40, 6), cx)))
         });
         cx.run_until_parked();
         let aliases: &[(&str, &str)] = if cfg!(target_os = "macos") {
@@ -3306,7 +3310,7 @@ mod tests {
 
         cx.update(gpui_base::init);
         let (root, cx) = cx.add_window_view(|_, cx| Root(cx.new(|cx| {
-            let terminal = super::TerminalView::attach(crate::hc::offline(), crate::mods::Host::detached(), "t1".into(), (40, 6), cx);
+            let terminal = super::TerminalView::attach(crate::hc::offline(), crate::mods::Host::detached(), Default::default(), "t1".into(), (40, 6), cx);
             terminal.grid.borrow_mut().vt.write(b"needle appears here");
             terminal
         })));
@@ -3359,7 +3363,7 @@ mod tests {
 
         cx.update(gpui_base::init);
         let (root, cx) = cx.add_window_view(|_, cx| Root(cx.new(|cx| {
-            let terminal = super::TerminalView::attach(crate::hc::offline(), crate::mods::Host::detached(), "t1".into(), (40, 5), cx);
+            let terminal = super::TerminalView::attach(crate::hc::offline(), crate::mods::Host::detached(), Default::default(), "t1".into(), (40, 5), cx);
             terminal.grid.borrow_mut().vt.write(b"old alpha\r\nbetween\r\nnew alpha");
             terminal
         })));
@@ -3412,7 +3416,7 @@ mod tests {
 
         cx.update(gpui_base::init);
         let (root, cx) = cx.add_window_view(|_, cx| Root(cx.new(|cx| {
-            super::TerminalView::attach(crate::hc::offline(), crate::mods::Host::detached(), "t1".into(), (40, 6), cx)
+            super::TerminalView::attach(crate::hc::offline(), crate::mods::Host::detached(), Default::default(), "t1".into(), (40, 6), cx)
         })));
         cx.run_until_parked();
 
@@ -3462,7 +3466,7 @@ mod tests {
 
         cx.update(gpui_base::init);
         let (root, cx) = cx.add_window_view(|_, cx| Root(cx.new(|cx| {
-            super::TerminalView::attach(crate::hc::offline(), crate::mods::Host::detached(), "t1".into(), (40, 6), cx)
+            super::TerminalView::attach(crate::hc::offline(), crate::mods::Host::detached(), Default::default(), "t1".into(), (40, 6), cx)
         })));
         cx.run_until_parked();
 
@@ -3531,7 +3535,7 @@ mod tests {
         let bindings = crate::keys::parse(crate::keys::DEFAULTS).expect("shipped keys parse");
         cx.update(|app| crate::keys::install(bindings, app));
         let (root, cx) = cx.add_window_view(|_, cx| {
-            Root(cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), crate::mods::Host::detached(), "t1".into(), (40, 6), cx)))
+            Root(cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), crate::mods::Host::detached(), Default::default(), "t1".into(), (40, 6), cx)))
         });
         cx.run_until_parked();
         cx.update(|window, app| {
@@ -3969,7 +3973,7 @@ mod tests {
         cx.update(gpui_base::init);
         let original = crate::settings::get();
         let (root, cx) = cx.add_window_view(|_, cx| {
-            Root(cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), crate::mods::Host::detached(), "t1".into(), (40, 5), cx)))
+            Root(cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), crate::mods::Host::detached(), Default::default(), "t1".into(), (40, 5), cx)))
         });
         cx.run_until_parked();
 
@@ -4046,7 +4050,7 @@ mod tests {
         }
         cx.update(gpui_base::init);
         let (root, cx) = cx.add_window_view(|_, cx| {
-            Root(cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), crate::mods::Host::detached(), "t1".into(), (40, 5), cx)))
+            Root(cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), crate::mods::Host::detached(), Default::default(), "t1".into(), (40, 5), cx)))
         });
         cx.run_until_parked();
         let terminal = root.read_with(cx, |root, _| root.0.clone());
@@ -4917,7 +4921,7 @@ mod tests {
         use std::rc::Rc;
         use std::time::Duration;
 
-        let terminal = cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), crate::mods::Host::detached(), "t1".into(), (40, 5), cx));
+        let terminal = cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), crate::mods::Host::detached(), Default::default(), "t1".into(), (40, 5), cx));
         let notifies = Rc::new(Cell::new(0usize));
         let _sub = cx.update(|cx| {
             cx.observe(&terminal, {
@@ -4943,5 +4947,22 @@ mod tests {
         cx.executor().advance_clock(Duration::from_millis(33));
         cx.run_until_parked();
         assert_eq!(notifies.get(), 1, "subsequent 33ms tick must not emit a duplicate notification");
+    }
+
+    #[gpui::test]
+    fn another_windows_frames_leave_a_shown_terminal_on_screen(cx: &mut gpui::TestAppContext) {
+        use gpui::*;
+
+        let (frames, other) = (super::FrameClock::default(), super::FrameClock::default());
+        let terminal = cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), crate::mods::Host::detached(), frames.clone(), "t1".into(), (40, 5), cx));
+        frames.next_frame();
+        terminal.update(cx, |terminal, _| {
+            assert!(!terminal.on_screen_this_frame(), "its window drew a frame without it");
+            terminal.mark_shown();
+            other.next_frame();
+            assert!(terminal.on_screen_this_frame(), "another window's frame leaves it shown");
+            frames.next_frame();
+            assert!(!terminal.on_screen_this_frame(), "its own window's next frame is what it has to be in again");
+        });
     }
 }

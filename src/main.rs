@@ -40,6 +40,7 @@ mod update_notes;
 mod vt;
 mod win32_keys;
 mod window;
+mod windows;
 
 use gpui::*;
 
@@ -181,7 +182,7 @@ fn main() {
                         let _ = w.update(cx, |this, window, cx| {
                             this.drain_documents(window, cx);
                             this.close_mods_now(deadline, window, cx);
-                            place::save(window, cx);
+                            this.save_place(window, cx);
                         });
                     }
                 }
@@ -203,36 +204,8 @@ fn main() {
             mods::install_policy();
             control::listen();
             match core {
-                Ok(core) => open_main(core, cx),
+                Ok(core) => windows::open(core, windows::MAIN, cx),
                 Err(need) => setup::open(need, cx),
             }
         });
-}
-
-/// The main window, on a connected core.
-pub fn open_main(core: std::sync::Arc<hc::Core>, cx: &mut App) {
-            let (window_bounds, display_id) = place::initial(cx);
-            let options = WindowOptions {
-                window_bounds: Some(window_bounds),
-                display_id,
-                // macOS: always see-through, so a layout can draw its own title bar
-                // live; the app drags the window (window/titlebar.rs).
-                titlebar: Some(TitlebarOptions {
-                    title: Some("Herdr".into()),
-                    // Windows: hidden for good (it can't change live); the app draws it.
-                    appears_transparent: cfg!(any(target_os = "macos", windows)),
-                    traffic_light_position: cfg!(target_os = "macos").then(|| point(px(12.0), px(7.0))),
-                }),
-                app_owns_titlebar_drag: cfg!(target_os = "macos"),
-                // Linux: open with the title bar the shipped layouts draw. Turning the
-                // system's off on the first render, while KWin maps the window, shrinks
-                // it to 20x20; turning it on later (a "system" layout) is fine.
-                window_decorations: Some(WindowDecorations::Client),
-                // Herdr Dev and other side-by-side builds get their own dock icon.
-                app_id: Some(std::env::var("HERDR_APP_ID").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "herdr-app".into())),
-                ..Default::default()
-            };
-            cx.open_window(options, |window, cx| cx.new(|cx| window::AppWindow::new(core, window, cx)))
-                .expect("cannot open the Herdr window");
-            cx.activate(true);
 }
