@@ -88,6 +88,7 @@ impl AppWindow {
             !cfg!(target_os = "macos") && matches!(window.window_decorations(), Decorations::Client { .. })
         };
         json!({
+            "id": self.id,
             "platform": platform,
             "titlebar": if self.titlebar() == Titlebar::Layout { "none" } else { "system" },
             "buttons": buttons,
@@ -207,10 +208,9 @@ impl AppWindow {
 
     pub(super) fn window_command(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         match name {
+            "window.new" => self.new_window(window, cx),
             "window.close" => {
-                self.drain_documents(window, cx);
-                self.close_mods_now(std::time::Instant::now() + Duration::from_millis(250), window, cx);
-                self.save_place(window, cx);
+                self.close(window, cx);
                 window.remove_window();
             }
             "window.minimize" => window.minimize_window(),

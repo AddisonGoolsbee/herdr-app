@@ -12,6 +12,8 @@ use serde::{Deserialize, Serialize};
 const FIRST: (f32, f32) = (1280.0, 820.0);
 /// Writes wait for a drag or resize to settle.
 const SETTLE: Duration = Duration::from_millis(400);
+/// How far right and down a new window opens from the one it copies.
+const CASCADE: f32 = 28.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -104,6 +106,17 @@ impl Kept {
             ex.timer(SETTLE).await;
             write(&dir, &p);
         }))
+    }
+
+    /// Writes where the window `to`, a copy of this one, opens: the same size
+    /// and display, a step right and down.
+    pub fn cascade(&mut self, to: &str, window: &Window, cx: &App) {
+        self.note(window, cx);
+        if let Some(mut p) = self.now.clone() {
+            p.bounds[0] += CASCADE;
+            p.bounds[1] += CASCADE;
+            write(&crate::windows::dir(to), &p);
+        }
     }
 
     /// Writes it now (the window is closing).

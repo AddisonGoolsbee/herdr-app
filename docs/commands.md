@@ -591,9 +591,15 @@ Show all apps (macOS).
 
 No arguments.
 
+## `window.new`
+
+Open another window on the same spaces, showing what this one shows; it has its own selected space and tab.
+
+No arguments.
+
 ## `window.close`
 
-Close the window (on Linux, quits).
+Close the window (closing the last one quits on Linux and Windows).
 
 No arguments.
 

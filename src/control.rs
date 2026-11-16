@@ -44,15 +44,22 @@ fn serve(stream: UnixStream) {
         Ok(cmd) => {
             let timeout = Duration::from_secs(if cmd.get("shot").is_some() { 30 } else { 5 });
             let (reply_tx, reply_rx) = std::sync::mpsc::channel();
-            if mods::request(Request::Control { cmd, reply: reply_tx }) {
-                reply_rx.recv_timeout(timeout).unwrap_or_else(|_| json!({ "error": "the window did not answer" }))
-            } else {
-                json!({ "error": "no window is open" })
+            match send(cmd, reply_tx) {
+                Ok(()) => reply_rx.recv_timeout(timeout).unwrap_or_else(|_| json!({ "error": "the window did not answer" })),
+                Err(error) => error,
             }
         }
         Err(e) => json!({ "error": format!("bad request: {e}") }),
     };
     let _ = (&stream).write_all(format!("{reply}\n").as_bytes());
+}
+
+/// Hands a request to the window it names (`window`), else to the front one.
+pub(crate) fn send(cmd: Value, reply: std::sync::mpsc::Sender<Value>) -> Result<(), Value> {
+    match cmd.get("window").cloned() {
+        None => mods::request(Request::Control { cmd, reply }).then_some(()).ok_or_else(|| json!({ "error": "no window is open" })),
+        Some(id) => id.as_str().is_some_and(|w| mods::request_to(w, Request::Control { cmd, reply })).then_some(()).ok_or_else(|| json!({ "error": format!("no window {id} is open") })),
+    }
 }
 
 /// One Herdr per home: a second launch brings the running window to the
@@ -73,11 +80,15 @@ fn raise_running_at(path: &std::path::Path) -> bool {
 
 /// The client side; returns the process exit code.
 pub fn client(args: &[String]) -> i32 {
+    let (window, args) = match args {
+        [flag, id, rest @ ..] if flag == "--window" => (Some(id), rest),
+        _ => (None, args),
+    };
     if args == ["commands"] {
         println!("{}", serde_json::to_string_pretty(&crate::commands::listing()).unwrap());
         return 0;
     }
-    let cmd = match args {
+    let mut cmd = match args {
         [verb, rest @ ..] if verb == "shot" && rest.len() <= 1 => {
             let path = PathBuf::from(rest.first().map(String::as_str).unwrap_or("herdr-shot.png"));
             let path = match std::path::absolute(path) {
@@ -96,8 +107,11 @@ pub fn client(args: &[String]) -> i32 {
             Ok(a) => json!({ "do": command, "args": a }),
             Err(e) => return fail(&e),
         },
-        _ => return fail("usage: herdr-app ls | herdr-app commands | herdr-app status | herdr-app shot [file.png] | herdr-app do <command> [--arg value ... | json]"),
+        _ => return fail("usage: herdr-app ls | herdr-app commands | herdr-app status | herdr-app shot [file.png] | herdr-app do <command> [--arg value ... | json]; --window <id> first picks the window"),
     };
+    if let Some(id) = window {
+        cmd["window"] = json!(id);
+    }
     let mut stream = match UnixStream::connect(socket()) {
         Ok(s) => s,
         Err(_) if args.first().is_some_and(|v| v == "feedback") => {

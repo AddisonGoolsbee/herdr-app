@@ -86,13 +86,13 @@ pub fn open(need: Need, cx: &mut App) {
 
 impl Setup {
     /// Connects to the core; if it serves this app, closes this window and
-    /// opens the main one, else says what's still needed.
+    /// opens the app's windows, else says what's still needed.
     fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match Core::connect() {
             Ok(core) => match crate::hc::check(&core.hello) {
                 Ok(()) => {
                     window.remove_window();
-                    crate::windows::open(core, crate::windows::MAIN, cx);
+                    crate::windows::restore(core, cx);
                     return;
                 }
                 Err(m) => {

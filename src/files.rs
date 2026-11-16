@@ -1,6 +1,7 @@
 //! Watching the home folder for the files people and agents edit (settings,
 //! keys, programs, themes, layouts, mods), so changes apply live without
-//! looking at the disk on a timer. One OS watcher (FSEvents, inotify) for all.
+//! looking at the disk on a timer. One OS watcher (FSEvents, inotify) for all,
+//! telling every window.
 
 use notify::{RecursiveMode, Watcher as _};
 use std::collections::HashSet;
@@ -72,34 +73,55 @@ fn changes(base: &Path, event: notify::Result<notify::Event>) -> (Changed, bool)
     (changed, rescan)
 }
 
-/// Starts watching `home`; None if the OS watcher can't start (the app then
-/// polls as before).
+#[cfg(not(test))]
+type Tell = async_channel::Sender<Changed>;
+#[cfg(test)]
+type Tell = std::sync::mpsc::Sender<Changed>;
+
+/// The OS watcher, started for the first window, and the windows it tells.
+struct Watching {
+    _watcher: Mutex<notify::RecommendedWatcher>,
+    root: PathBuf,
+    revisions: Arc<Mutex<Revisions>>,
+    windows: Arc<Mutex<Vec<Tell>>>,
+}
+
+/// What changes in `home`, for one window; None if the OS watcher can't start
+/// (the app then polls as before).
 pub fn watch(home: &Path, #[cfg(test)] executor: gpui::BackgroundExecutor) -> Option<FileEvents> {
-    static WATCHER: OnceLock<std::sync::Mutex<notify::RecommendedWatcher>> = OnceLock::new();
+    static WATCHING: OnceLock<Option<Watching>> = OnceLock::new();
+    let watching = WATCHING.get_or_init(|| start(home)).as_ref()?;
     let (tx, rx) = async_channel::unbounded();
     #[cfg(test)]
     let tx = test_notifications(tx, executor);
+    watching.windows.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(tx);
+    Some(FileEvents { changes: rx, root: watching.root.clone(), revisions: watching.revisions.clone() })
+}
+
+fn start(home: &Path) -> Option<Watching> {
     let root = home.canonicalize().unwrap_or_else(|_| home.to_path_buf());
     let base = root.clone();
     let revisions = Arc::new(Mutex::new(Revisions::default()));
-    let event_revisions = revisions.clone();
+    let windows: Arc<Mutex<Vec<Tell>>> = Arc::default();
+    let (event_revisions, tell) = (revisions.clone(), windows.clone());
     let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
         let mut revisions = event_revisions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let (changed, rescan) = changes(&base, event);
         revisions.changed(&changed, rescan);
         drop(revisions);
         if !changed.is_empty() {
-            #[cfg(not(test))]
-            let _ = tx.send_blocking(changed);
-            #[cfg(test)]
-            let _ = tx.send(changed);
+            tell.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|tx| {
+                #[cfg(not(test))]
+                return tx.send_blocking(changed.clone()).is_ok();
+                #[cfg(test)]
+                return tx.send(changed.clone()).is_ok();
+            });
         }
     })
     .map_err(|e| tracing::warn!("file watching unavailable ({e}); polling instead"))
     .ok()?;
     watcher.watch(&root, RecursiveMode::Recursive).map_err(|e| tracing::warn!("cannot watch {} ({e}); polling instead", root.display())).ok()?;
-    WATCHER.set(std::sync::Mutex::new(watcher)).ok()?;
-    Some(FileEvents { changes: rx, root, revisions })
+    Some(Watching { _watcher: Mutex::new(watcher), root, revisions, windows })
 }
 
 // Native callbacks cannot wake GPUI's deterministic test scheduler directly.

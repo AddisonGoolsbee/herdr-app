@@ -86,6 +86,7 @@ pub(crate) fn menus(layouts: &[String], shown: Option<&str>) -> Vec<Menu> {
         Menu::new("File").items([
             command("New Tab", "tab.new"),
             command("New Space", "space.new"),
+            command("New Window", "window.new"),
             MenuItem::separator(),
             command("Split Right", "pane.split:right"),
             command("Split Down", "pane.split:down"),
@@ -192,6 +193,7 @@ mod tests {
         assert_eq!(key("Copy").as_deref(), Some("cmd-c"));
         assert_eq!(key("Toggle Sidebar").as_deref(), Some("cmd-b"));
         assert_eq!(key("Minimize").as_deref(), Some("cmd-m"));
+        assert_eq!(key("New Window").as_deref(), Some("cmd-shift-n"));
     }
 
     #[test]

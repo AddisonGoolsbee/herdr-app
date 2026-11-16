@@ -20,6 +20,12 @@ prints the built-in command list even without an open window. Do not launch bare
 signal or restart the person's app or core. A window closing does not kill
 its terminals.
 
+The app can have several windows. `ls`, `status`, `shot` and `do` ask the
+front one; `herdr-app --window <id> status` asks another, and `status` lists
+the open ones in `windows` (`main`, `2`, ...). All windows show the same
+spaces and layout; each has its own selected space and tab. Open one
+(`do window.new`) only when asked.
+
 `app.check_updates` checks for newer releases. Settings reports "Up to date"
 only after a successful check; on failure, check the connection and retry.
 Package-managed cores are checked but updated through their package manager.
@@ -183,7 +189,7 @@ absolute path (default: `herdr-shot.png` in your current folder). It is the
 app's own rendering at full pixel size: terminals, images, overlays and
 floats included, even when the window is covered or minimized. No screen
 capture or permissions. It needs a running window that has drawn a frame;
-`HERDR_APP_HOME` selects the window, as for `status`.
+`HERDR_APP_HOME` selects the app and `--window <id>` the window, as for `status`.
 
 ## Problems and safety
 

@@ -69,7 +69,8 @@ images, overlays, popups and floats. It captures the app, not the desktop,
 at the window’s physical pixel size, even when covered or minimized. No
 screen-recording permission is needed. Herdr must be running; before its
 first frame or during GPU recovery it reports an error instead of a PNG.
-`HERDR_APP_HOME` selects which running window to ask, as with `status`.
+`HERDR_APP_HOME` selects which running app to ask, and `--window <id>` which of
+its windows (default: the front one), as with `status`.
 
 ## The files
 
@@ -84,6 +85,7 @@ first frame or during GPU recovery it reports an error instead of a PNG.
 | `frame/` | the app's own screens (welcome, ...) | rewritten by Herdr on every start: don't edit, it won't stick |
 | `view.json` | this screen's selected space/tab/pane, zoom, settled tabs, recent spaces and seen attention | written by Herdr |
 | `shared.json`, `data/`, `seen.json`, `installed.json`, `window.json`, `windows.json` | mod state, bookkeeping, where the window was (size, maximized), mods' windows (spots, kept ones) | written by Herdr |
+| `windows/<id>/` | another window's own `window.json`, `view.json`, `windows.json` and `layouts/.state/` (the main window's are the ones above) | written by Herdr |
 
 Shared state is saved atomically in the background, with the latest change winning.
 If `shared.json` is invalid, Herdr logs a warning and keeps it as
@@ -166,6 +168,16 @@ the highlighted line shows where it will land.
 - **Agent navigation order** belongs to the mods. A mod displaying agents calls
   `setAgentOrder(list.map(a => a.address))` on render so `agent.next` /
   `agent.prev` follow its list.
+- **Windows**: `window.new` opens another window, a copy of the one it came
+  from. All windows show the same spaces, tabs and terminals, with the same
+  mods, keys, settings, theme and layout: switching the layout or picking a
+  theme in one switches them all. Each has its own selected space, tab and
+  pane, zoom, settled tabs, other clicks on its layouts and mods' windows. The first is `main`, the others
+  `2`, `3`, ... (the lowest free number); each keeps its files in
+  `windows/<id>/`. Closing a window while another is open forgets it and its
+  folder; quitting keeps them all, and the next start opens them again.
+  Every window runs its own copy of each mod (`window().id` says which), so
+  guard side effects that must happen once. Agent alerts ring in the front window only.
 
 ## Layouts: `layouts/<name>.json`
 
@@ -689,7 +701,8 @@ The main ones:
   or replaced and a different core answers there, its sidebar offers Connect:
   explicitly forget the old identity and pair again with the same name and target.
   Other unreachable machines don't offer this.
-- Window: `window.minimize`, `window.maximize` (or back), `window.close`.
+- Window: `window.new` (another window: replies `{ "window": "<id>" }`), `window.minimize`,
+  `window.maximize` (or back), `window.close`.
 - macOS: `app.quit`, `app.hide`, `app.hide_others`, `app.show_all`.
 
 When the user runs a command without a required name (a key, a click), Herdr
@@ -704,7 +717,12 @@ herdr-app do pane.split:right
 herdr-app ls          # spaces, their tabs and terminals (sub-agents under their parent)
 herdr-app status      # what's on screen: layout, focus, overlays, zoom, errors from files and mods
 herdr-app commands    # every command and its arguments
+herdr-app --window 2 status   # ls, status, shot or do in window 2
 ```
+
+Without `--window`, `ls`, `status`, `shot` and `do` go to the front window.
+`status` names its window (`window`) and every open one (`windows`); an id
+that isn't open is an error.
 
 `herdr-app do` prints what the command made (`{ "space", "tab",
 "terminal" }`, `{ "pane", "terminal" }`) or `{ "error": "..." }` and exits 1.

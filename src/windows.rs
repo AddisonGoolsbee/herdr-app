@@ -1,5 +1,6 @@
 //! The app's windows: which is which, and where each keeps what is its own.
 
+use crate::window::AppWindow;
 use gpui::*;
 use std::path::PathBuf;
 
@@ -13,6 +14,67 @@ pub const MAIN: &str = "main";
 pub fn dir(id: &str) -> PathBuf {
     let home = crate::mods::app_dir();
     if id == MAIN { home } else { home.join("windows").join(id) }
+}
+
+/// Opens the main window, then every numbered one the last run left open.
+pub fn restore(core: std::sync::Arc<crate::hc::Core>, cx: &mut App) {
+    open(core.clone(), MAIN, cx);
+    for id in kept() {
+        open(core.clone(), &id, cx);
+    }
+}
+
+/// The numbered windows that have a folder, lowest first: the ones open at
+/// the last quit (a window closed for good is forgotten).
+pub fn kept() -> Vec<String> {
+    let entries = std::fs::read_dir(crate::mods::app_dir().join("windows")).into_iter().flatten().flatten();
+    let mut ids: Vec<u32> = entries
+        .filter_map(|e| {
+            let name = e.file_name().into_string().ok()?;
+            name.parse().ok().filter(|n: &u32| *n >= 2 && n.to_string() == name)
+        })
+        .collect();
+    ids.sort();
+    ids.into_iter().map(|n| n.to_string()).collect()
+}
+
+/// The ids of the open windows. `this`, the window asking, is in the middle
+/// of an update and can't be read: it comes as given.
+pub fn ids(this: &str, cx: &App) -> Vec<String> {
+    let mut ids: Vec<String> = cx.windows().into_iter().filter_map(|w| Some(w.downcast::<AppWindow>()?.read(cx).ok()?.id().to_owned())).collect();
+    ids.push(this.to_owned());
+    ids.sort_by_key(|id| (id != MAIN, id.parse::<u32>().ok()));
+    ids.dedup();
+    ids
+}
+
+/// Whether an app window other than `window` is open.
+pub fn others_open(window: &Window, cx: &App) -> bool {
+    let this = window.window_handle().window_id();
+    cx.windows().into_iter().any(|w| w.window_id() != this && w.downcast::<AppWindow>().is_some())
+}
+
+/// A new window starts as a copy of the window `from`: what it showed and
+/// the clicks on its layouts (not the windows its layouts keep). Its place
+/// is the caller's to write. Returns its id: the lowest number from 2 that no
+/// open window and no kept folder has.
+pub fn copy(from: &str, cx: &App) -> String {
+    let open = ids(from, cx);
+    let id = (2u32..).map(|n| n.to_string()).find(|id| !open.contains(id) && !dir(id).exists()).expect("a free window number");
+    let (src, dst) = (dir(from), dir(&id));
+    let _ = std::fs::create_dir_all(dst.join("layouts/.state"));
+    let _ = std::fs::copy(src.join("view.json"), dst.join("view.json"));
+    for e in std::fs::read_dir(src.join("layouts/.state")).into_iter().flatten().flatten() {
+        let _ = std::fs::copy(e.path(), dst.join("layouts/.state").join(e.file_name()));
+    }
+    id
+}
+
+/// A numbered window closed for good: its folder goes.
+pub fn forget(id: &str) {
+    if id != MAIN {
+        let _ = std::fs::remove_dir_all(dir(id));
+    }
 }
 
 /// Opens the window `id`, on a connected core.

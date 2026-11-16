@@ -55,6 +55,7 @@ Usage:
   herdr-app commands               every command, its arguments, what it does
   herdr-app status                 what the window shows, and any errors
   herdr-app shot [file.png]        save the current window frame (default: herdr-shot.png)
+  herdr-app --window <id> ...      ls, status, shot or do in that window (`status` lists them)
   herdr-app check <mod folder>     load a mod once and report what's wrong
   herdr-app --skill                Agent Skill: driving the window, and where hc fits
   herdr-app --version
@@ -99,7 +100,7 @@ fn main() {
         gpui_shell::host::main_with_components(gpui_shell::FrozenComponentRegistry::default());
         return;
     }
-    if matches!(args.get(1).map(String::as_str), Some("do" | "status" | "ls" | "commands" | "feedback" | "shot")) {
+    if matches!(args.get(1).map(String::as_str), Some("do" | "status" | "ls" | "commands" | "feedback" | "shot" | "--window")) {
         std::process::exit(control::client(&args[1..]));
     }
     // Anything else from a shell answers in the shell; only a bare launch opens the window.
@@ -176,7 +177,7 @@ fn main() {
             // Not restarted for it: the update goes in when the app quits.
             cx.on_app_quit(|cx| {
                 let deadline = std::time::Instant::now() + std::time::Duration::from_millis(250);
-                // Where the window was, for the next start (a quit never asks the window).
+                // Where each window was, for the next start (a quit never asks the windows).
                 for w in cx.windows() {
                     if let Some(w) = w.downcast::<window::AppWindow>() {
                         let _ = w.update(cx, |this, window, cx| {
@@ -204,7 +205,7 @@ fn main() {
             mods::install_policy();
             control::listen();
             match core {
-                Ok(core) => windows::open(core, windows::MAIN, cx),
+                Ok(core) => windows::restore(core, cx),
                 Err(need) => setup::open(need, cx),
             }
         });

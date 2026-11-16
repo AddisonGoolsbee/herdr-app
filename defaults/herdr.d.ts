@@ -281,10 +281,12 @@ export function layouts(): string[];
  *  Mods' own `<mod>.<command>`s aren't listed. */
 export function commands(): { name: string; args: { name: string; required: boolean }[]; about: string }[];
 
-/** The window, for layouts that draw their own title bar (`"titlebar": "none"`). `buttons`:
+/** The window, for layouts that draw their own title bar (`"titlebar": "none"`). `id`: which
+ *  window this mod runs in, "main" or "2", "3", ... (`window.new`). `buttons`:
  *  the system draws no window buttons, so draw them (`window.minimize`, `window.maximize`,
  *  `window.close`); on macOS the traffic lights always stay. Live. */
 export function window(): {
+  id: string;
   platform: "linux" | "macos" | "windows";
   titlebar: "system" | "none";
   buttons: boolean;

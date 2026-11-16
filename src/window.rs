@@ -185,6 +185,19 @@ fn layout_path(name: &str) -> PathBuf {
     file(&format!("layouts/{name}.json"))
 }
 
+/// The last theme pick a window made: its number, the layout it was made on, the pick.
+type Pick = (u64, String, Option<crate::layout::ThemeChoice>);
+
+thread_local! {
+    /// Every window shows the last pick (`AppWindow::take_pick`).
+    static PICK: RefCell<Pick> = const { RefCell::new((0, String::new(), None)) };
+}
+
+/// The layout every window shows (shared key `layout`), if its file is there.
+fn shared_layout() -> Option<String> {
+    mods::shared("layout").and_then(|v| v.as_str().map(str::to_owned)).filter(|n| layout_path(n).exists())
+}
+
 /// Layout names on disk, in order: main first, then the rest alphabetically.
 /// A layout whose mods are gone (Zen after the update) isn't offered;
 /// `layout.switch {name}` still reaches it.
@@ -436,6 +449,10 @@ pub struct AppWindow {
     file_chrome: Node,
     written_state: String,
     picked_theme: Option<crate::layout::ThemeChoice>,
+    /// The app's look this window last drew with: another window may change it.
+    styled: Option<Rc<settings::Settings>>,
+    /// The last theme pick (`PICK`) this window made or took.
+    seen_pick: u64,
     /// Whether the shown layout's file read and parsed (or is simply
     /// missing): a broken one is never written over.
     layout_file_ok: bool,
@@ -523,7 +540,7 @@ impl AppWindow {
         }
         mods::note_fonts(cx);
         let seen = std::fs::read_to_string(file("seen.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
-        let (host, requests) = mods::Host::new();
+        let (host, requests) = mods::Host::new(&id);
         let mut w = AppWindow {
             core,
             host,
@@ -560,6 +577,8 @@ impl AppWindow {
             file_chrome: default_layout("main"),
             written_state: String::new(),
             picked_theme: None,
+            styled: None,
+            seen_pick: PICK.with_borrow(|p| p.0),
             layout_file_ok: true,
             written_view: String::new(),
             person: settings::Person::default(),
@@ -622,24 +641,21 @@ impl AppWindow {
         }));
         let closing = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
-            // macOS: the red button hides the app instead, so alerts keep ringing;
-            // the Dock icon or a new launch brings it back, Cmd+Q quits.
-            if cfg!(target_os = "macos") {
+            // macOS: the red button on the last window hides the app instead, so
+            // alerts keep ringing; the Dock icon or a new launch brings it back,
+            // Cmd+Q quits.
+            if cfg!(target_os = "macos") && !crate::windows::others_open(window, cx) {
                 cx.hide();
                 return false;
             }
-            let _ = closing.update(cx, |this, cx| {
-                this.drain_documents(window, cx);
-                this.close_mods_now(std::time::Instant::now() + Duration::from_millis(250), window, cx);
-                this.save_place(window, cx);
-            });
+            let _ = closing.update(cx, |this, cx| this.close(window, cx));
             true
         });
         settings::install_themes();
         crate::programs::install_icons();
         w.reload_config(window, cx);
         install_layouts();
-        let name = mods::shared("layout").and_then(|v| v.as_str().map(str::to_owned)).filter(|n| layout_path(n).exists());
+        let name = shared_layout();
         // A layout whose mods are gone (Zen, T4, ADE after the update took
         // theirs) starts on Herdr's instead of a wall of "did not load".
         let gone = name.as_deref().map(missing_mods).unwrap_or_default();
@@ -835,9 +851,11 @@ impl AppWindow {
         }
         let first_install = mods::shared("frame.welcomed").is_none();
         crate::update_notes::started(first_install);
-        if first_install {
+        // The welcome and What's New open once, in the main window.
+        let main = w.id == crate::windows::MAIN;
+        if main && first_install {
             cx.defer_in(window, |this, window, cx| this.open_welcome(window, cx));
-        } else if !crate::update_notes::spotlights().is_empty() {
+        } else if main && !crate::update_notes::spotlights().is_empty() {
             cx.defer_in(window, |this, window, cx| this.open_whats_new(false, window, cx));
         } else {
             w.update_success = crate::update_notes::changed();
@@ -951,7 +969,10 @@ impl AppWindow {
         if !problems.is_empty() {
             self.report_layout(&problems.join("; "));
         }
-        if settings::set(s) {
+        settings::set(s);
+        let now = settings::get();
+        if !self.styled.as_ref().is_some_and(|styled| Rc::ptr_eq(styled, &now)) {
+            self.styled = Some(now);
             for term in self.terms.values() {
                 term.view.read(cx).refresh_theme();
             }
@@ -1158,9 +1179,9 @@ impl AppWindow {
     /// Writes the clicks to the layout's state file and, only when something
     /// else changed (a mod docked, `layout.set`), the layout file.
     fn save(&mut self) {
-        // Quitting (also the OS ending the session): programs may end in any
-        // order now. Their panes aren't closing; the next start brings them back.
-        if QUITTING.load(std::sync::atomic::Ordering::SeqCst) {
+        // Closing or quitting (also the OS ending the session): programs may end
+        // in any order now. Their panes aren't closing; the next start brings them back.
+        if self.draining {
             return;
         }
         self.note_pane_folders();
@@ -1422,6 +1443,57 @@ impl AppWindow {
     /// Writes where the window is now (it is closing).
     pub(crate) fn save_place(&mut self, window: &Window, cx: &App) {
         self.place.save(window, cx);
+    }
+
+    /// The theme pick changed here: the other windows take it (`take_pick`).
+    fn share_pick(&mut self) {
+        self.seen_pick = PICK.with_borrow(|p| p.0) + 1;
+        PICK.set((self.seen_pick, self.layout_name.clone(), self.picked_theme.clone()));
+        mods::refresh_all();
+    }
+
+    /// Takes a newer theme pick another window made on the layout this one
+    /// shows, into its own clicks.
+    fn take_pick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (number, layout, pick) = PICK.with_borrow(Clone::clone);
+        if number <= self.seen_pick {
+            return;
+        }
+        self.seen_pick = number;
+        if layout != self.layout_name || pick == self.picked_theme {
+            return;
+        }
+        self.chrome.look.theme = pick.clone().or_else(|| self.file_chrome.look.theme.clone());
+        self.picked_theme = pick;
+        self.save();
+        self.apply_look(window, cx);
+    }
+
+    /// Which window this is (`windows.rs`).
+    pub(crate) fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// The window closes (not the app quitting): what it was doing finishes,
+    /// and a numbered window is forgotten.
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.drain_documents(window, cx);
+        self.close_mods_now(std::time::Instant::now() + Duration::from_millis(250), window, cx);
+        if self.id == crate::windows::MAIN {
+            self.save_place(window, cx);
+        } else {
+            self.place_write = None;
+            crate::windows::forget(&self.id);
+        }
+    }
+
+    /// Opens a copy of this window (`windows::copy`).
+    fn new_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.save();
+        let id = crate::windows::copy(&self.id, cx);
+        self.place.cascade(&id, window, cx);
+        crate::windows::open(self.core.clone(), &id, cx);
+        self.reply = Some(json!({ "window": id }));
     }
 
     fn shows_tab(&self) -> bool {
@@ -2031,7 +2103,6 @@ impl AppWindow {
         if self.draining { return; }
         self.save();
         self.draining = true;
-        QUITTING.store(true, std::sync::atomic::Ordering::SeqCst);
         while let Some(address) = self.pending_terminals.keys().next().cloned() {
             let pending = self.pending_terminals.remove(&address).unwrap();
             let timeout = Duration::from_secs(if address.contains('/') { 2 } else { 10 });
@@ -2246,15 +2317,19 @@ impl AppWindow {
     /// toast (drawn by the `toast` mod; click it to go there) unless they're
     /// looking at that agent.
     fn alert(&mut self, addr: &str, alert: model::Alert, looking: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if settings::get().sounds.enabled {
-            crate::sound::play(if alert == model::Alert::Blocked { "blocked" } else { "done" });
-        }
         // Needing the person brings a settled tab back.
         if let Some(ctx) = self.model.pane_of(&self.root_agent(addr)).and_then(|p| self.model.tab_of(&p)).map(|c| c.id.clone())
             && self.model.unsettle(&ctx)
         {
             self.save();
             self.publish(cx);
+        }
+        // Every window hears the core: only the front one rings.
+        if !self.host.is_front() {
+            return;
+        }
+        if settings::get().sounds.enabled {
+            crate::sound::play(if alert == model::Alert::Blocked { "blocked" } else { "done" });
         }
         if looking {
             return;
@@ -2287,8 +2362,8 @@ impl AppWindow {
     /// terminals labeled `herdr.space` that aren't shown (started by an
     /// agent, a script, or before a restart). Returns whether anything changed.
     fn reconcile(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        // No fresh shells while quitting: the next start brings them back.
-        if QUITTING.load(std::sync::atomic::Ordering::SeqCst) {
+        // No fresh shells while closing or quitting: the next start brings them back.
+        if self.draining {
             return false;
         }
         let missing = self.model.tabs().flat_map(|c| c.root.terminals()).chain(self.chrome.terminals())
@@ -3469,6 +3544,7 @@ impl AppWindow {
                 state.apply(&mut self.chrome);
                 self.picked_theme = state.theme;
                 self.apply_look(window, cx);
+                self.share_pick();
             }
             // A deliberate edit: the file becomes this tree, clicks start over.
             "layout.set" => match serde_json::from_value::<Node>(a.get("layout").cloned().unwrap_or_default()) {
@@ -3485,6 +3561,7 @@ impl AppWindow {
                     self.picked_theme = None;
                     self.write_state(&layout_sync::State::default());
                     self.apply_look(window, cx);
+                    self.share_pick();
                 }
                 Err(e) => return self.fail(format!("layout: {e}")),
             },
@@ -3627,6 +3704,7 @@ impl AppWindow {
                 self.picked_theme = self.chrome.look.theme.clone();
                 self.save();
                 self.apply_look(window, cx);
+                self.share_pick();
             }
             "app.zoom_in" | "app.zoom_out" | "app.zoom_reset" => {
                 let zoom = settings::next_zoom(match name {
@@ -3650,7 +3728,7 @@ impl AppWindow {
                 crate::update::relaunch();
                 cx.quit();
             }
-            "window.close" | "window.minimize" | "window.maximize" => return self.window_command(name, window, cx),
+            "window.new" | "window.close" | "window.minimize" | "window.maximize" => return self.window_command(name, window, cx),
             // Hiding apps is macOS's (bound natively there).
             "app.hide" | "app.hide_others" | "app.show_all" => return,
             other => {
@@ -3971,7 +4049,14 @@ impl AppWindow {
             Request::CloseOverlay { id } => self.close_overlay(&id, window, cx),
             Request::SetWindowTitle(title) => window.set_window_title(title.as_deref().unwrap_or("Herdr")),
             Request::SetBadge(text) => crate::badge::set(text.as_deref()),
-            Request::Refresh => self.refresh_mods(cx),
+            Request::Refresh => {
+                // One layout and one look for the app: another window changed them.
+                if let Some(name) = shared_layout().filter(|n| *n != self.layout_name) {
+                    self.switch_layout(Some(&name), window, cx);
+                }
+                self.take_pick(window, cx);
+                self.refresh_mods(cx);
+            }
             Request::Control { cmd, reply } => {
                 let _ = reply.send(self.control(cmd, window, cx));
             }
@@ -4011,6 +4096,8 @@ impl AppWindow {
                 "tab": self.model.active_tab().map(|c| c.id.clone()),
                 "focused_pane": self.focused_pane,
                 "layout": self.layout_name,
+                "window": self.id,
+                "windows": crate::windows::ids(&self.id, cx),
                 "agent": self.shown_agent(),
                 "floats": self.float_status(),
                 "overlays": self.overlays.iter().map(|o| match &o.layout {
@@ -4929,10 +5016,6 @@ fn recheck(last: Option<&FolderCheck>, cwd: &str, busy: bool, active: bool) -> b
     let Some(last) = last else { return true };
     last.cwd != cwd || (last.busy && !busy) || (active && last.repo && last.at.elapsed() > FOLDER_FALLBACK)
 }
-
-/// Set once the app starts quitting, the OS ending the session included: the
-/// saved layout stays as it was.
-pub static QUITTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// The repo a folder is in (a worktree counts as its main checkout's), else the
 /// folder itself, and the branch; and whether it is a repo (or git couldn't say).
@@ -7332,6 +7415,159 @@ export default class Probe extends View {
                 assert!(dir.join(name).exists(), "window {id}'s {name}");
             }
         }
+    }
+
+    /// `window.new` opens a copy of its window a step aside. Closing a window
+    /// while another is open forgets it, and its number is free again.
+    #[test]
+    fn new_windows_copy_their_window_and_close_for_good() {
+        in_own_process("new_windows");
+    }
+
+    #[gpui::test]
+    fn new_windows(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("new_windows") {
+            return;
+        }
+        let blank = "import { View, div } from \"gpui-kit\";\nexport default class Blank extends View { render() { return div(); } }\n";
+        let layout = json!({ "id": "root", "type": "row", "children": [{ "id": "a", "type": "row", "children": [] }] });
+        let app = cx.clone();
+        let (main, cx) = open_window(cx, "blank", blank, layout);
+        let home = crate::mods::app_dir();
+        let new = |cx: &mut gpui::VisualTestContext| {
+            let made = main.update_in(cx, |this, window, cx| this.run_as("window.new", json!({}), false, window, cx));
+            cx.run_until_parked();
+            made
+        };
+        let find = |id: &str| {
+            let handle = app.windows().into_iter().filter_map(|w| w.downcast::<super::AppWindow>()).find(|w| app.read(|cx| w.read(cx).is_ok_and(|w| w.id == id)))?;
+            Some(gpui::VisualTestContext::from_window(handle.into(), &app))
+        };
+
+        main.update_in(cx, |this, window, cx| {
+            this.run("layout.hide", json!({ "id": "a" }), window, cx);
+            this.documents.get_mut("").unwrap().document = Some(crate::mirror::Document::capture(&this.model, None));
+        });
+        assert_eq!(new(cx), json!({ "window": "2" }));
+        let two = home.join("windows/2");
+        let read = |path: std::path::PathBuf| std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        assert_eq!(read(two.join("view.json")), read(home.join("view.json")), "what it shows");
+        assert_eq!(read(two.join("layouts/.state/test.json")), read(home.join("layouts/.state/test.json")), "the clicks on its layout");
+        assert!(!two.join("windows.json").exists(), "not the windows its layouts keep");
+        main.update_in(cx, |this, window, cx| this.save_place(window, cx));
+        let bounds = |dir: &std::path::Path| -> Vec<f64> { serde_json::from_str::<serde_json::Value>(&read(dir.join("window.json"))).unwrap()["bounds"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect() };
+        let (from, to) = (bounds(&home), bounds(&two));
+        assert_eq!(to, [from[0] + 28.0, from[1] + 28.0, from[2], from[3]], "the same size, a step right and down");
+        let mut second = find("2").expect("window 2 is open");
+        second.update(|window, cx| {
+            let this = window.root::<super::AppWindow>().unwrap().unwrap();
+            this.update(cx, |this, _| {
+                assert_eq!(this.layout_name, "test");
+                assert!(this.chrome.find("a").unwrap().hidden, "it shows the clicks");
+            });
+        });
+
+        // Numbers: the lowest that no open window and no kept folder has.
+        assert_eq!(new(cx), json!({ "window": "3" }));
+        assert!(second.simulate_close(), "with another window open, a window closes");
+        second.update(|window, _| window.remove_window());
+        cx.run_until_parked();
+        assert!(!two.exists(), "a window closed for good is forgotten");
+        assert!(find("2").is_none());
+        assert_eq!(main.update(cx, |this, _| this.id.clone()), "main", "the main window stays");
+        assert_eq!(crate::windows::kept(), ["3"]);
+        assert_eq!(new(cx), json!({ "window": "2" }), "a forgotten number is free again");
+        std::fs::create_dir_all(home.join("windows/4")).unwrap();
+        assert_eq!(new(cx), json!({ "window": "5" }), "a kept folder's number is taken");
+        std::fs::remove_dir_all(home.join("windows/4")).unwrap();
+
+        // A quit keeps every window's files: the next start opens these.
+        let open = main.update_in(cx, |this, _, cx| crate::windows::ids(&this.id, cx));
+        assert_eq!(open, ["main", "2", "3", "5"]);
+        assert_eq!(crate::windows::kept(), ["2", "3", "5"]);
+
+        // The main window can close while others stay; its files stay too.
+        assert!(cx.simulate_close());
+        cx.update(|window, _| window.remove_window());
+        assert!(home.join("view.json").exists() && home.join("window.json").exists());
+        for id in ["2", "3"] {
+            let mut other = find(id).unwrap();
+            assert!(other.simulate_close());
+            other.update(|window, _| window.remove_window());
+        }
+        // The last window: macOS hides the app (which the test platform can't),
+        // elsewhere the app quits and a numbered window is forgotten.
+        if !cfg!(target_os = "macos") {
+            assert!(find("5").unwrap().simulate_close());
+            assert!(!home.join("windows/5").exists());
+        }
+        assert_eq!(crate::windows::kept(), if cfg!(target_os = "macos") { vec!["5"] } else { vec![] });
+    }
+
+    /// Two windows on one app: a layout switch or a theme pick in one shows in
+    /// both, an agent's alert rings in the front one only, and `herdr-app
+    /// --window` reaches the window it names.
+    #[test]
+    fn windows_share_the_layout_and_ring_once() {
+        in_own_process("windows_together");
+    }
+
+    #[gpui::test]
+    fn windows_together(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("windows_together") {
+            return;
+        }
+        let blank = "import { View, div } from \"gpui-kit\";\nexport default class Blank extends View { render() { return div(); } }\n";
+        let layout = json!({ "id": "root", "type": "row", "children": [] });
+        let home = crate::mods::app_dir();
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join("settings.json"), r#"{ "sounds": { "enabled": false } }"#).unwrap();
+        let mut app = cx.clone();
+        let (main, cx) = open_window(cx, "blank", blank, layout.clone());
+        std::fs::write(home.join("layouts/other.json"), layout.to_string()).unwrap();
+        let (second, cx2) = app.add_window_view(|window, cx| super::AppWindow::with_file_events(crate::hc::offline(), "2".into(), Some(crate::files::FileEvents::for_test(home.clone())), window, cx));
+
+        main.update_in(cx, |this, window, cx| this.run("layout.switch", json!({ "name": "other" }), window, cx));
+        cx.run_until_parked();
+        assert_eq!(second.update(cx2, |this, _| this.layout_name.clone()), "other", "the other window follows");
+
+        main.update_in(cx, |this, window, cx| this.run("app.theme", json!({ "name": "moss" }), window, cx));
+        cx.run_until_parked();
+        let picked = main.update(cx, |this, _| this.picked_theme.clone());
+        assert!(picked.is_some());
+        second.update(cx2, |this, _| {
+            assert_eq!(this.picked_theme, picked, "the other window takes the pick");
+            assert!(this.styled.as_ref().is_some_and(|s| std::rc::Rc::ptr_eq(s, &crate::settings::get())), "and draws with it");
+        });
+        let state: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(home.join("windows/2/layouts/.state/other.json")).unwrap()).unwrap();
+        assert_eq!(state["theme"], serde_json::to_value(&picked).unwrap(), "in its own clicks");
+
+        cx.update(|window, _| window.activate_window());
+        cx.executor().advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        let toasts = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| {
+            view.update_in(cx, |this, window, cx| {
+                let before = this.overlays.len();
+                this.alert("t1", crate::model::Alert::Done, false, window, cx);
+                this.overlays.len() - before
+            })
+        };
+        assert_eq!(toasts(&main, cx), 1, "the front window rings");
+        assert_eq!(toasts(&second, cx2), 0, "the one behind doesn't");
+
+        let ask = |cmd: serde_json::Value, cx: &mut gpui::VisualTestContext| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            crate::control::send(cmd, tx)?;
+            cx.run_until_parked();
+            Ok::<_, serde_json::Value>(rx.try_recv().unwrap())
+        };
+        let status = ask(json!({ "status": true, "window": "2" }), cx).unwrap();
+        assert_eq!((&status["window"], &status["windows"]), (&json!("2"), &json!(["main", "2"])));
+        assert_eq!(ask(json!({ "status": true }), cx).unwrap()["window"], "main", "no window named: the front one");
+        assert_eq!(ask(json!({ "status": true, "window": "9" }), cx).unwrap_err(), json!({ "error": "no window \"9\" is open" }));
+        second.update_in(cx2, |this, window, _| assert_eq!(this.window_json(window)["id"], "2"));
     }
 
     #[test]

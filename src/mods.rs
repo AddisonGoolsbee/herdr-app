@@ -528,24 +528,29 @@ fn shared_writer(path: PathBuf) -> (std::sync::mpsc::Sender<String>, std::thread
     (tx, worker)
 }
 
-/// Every window's requests, the front window last.
-static WINDOWS: std::sync::Mutex<Vec<async_channel::Sender<Request>>> = std::sync::Mutex::new(Vec::new());
+/// Every window's id and requests, the front window last.
+static WINDOWS: std::sync::Mutex<Vec<(String, async_channel::Sender<Request>)>> = std::sync::Mutex::new(Vec::new());
 
 /// The windows still open.
-fn windows() -> std::sync::MutexGuard<'static, Vec<async_channel::Sender<Request>>> {
+fn windows() -> std::sync::MutexGuard<'static, Vec<(String, async_channel::Sender<Request>)>> {
     let mut windows = WINDOWS.lock().unwrap();
-    windows.retain(|tx| !tx.is_closed());
+    windows.retain(|(_, tx)| !tx.is_closed());
     windows
 }
 
 /// Asks the front window. Returns whether there is one.
 pub fn request(r: Request) -> bool {
-    windows().last().is_some_and(|tx| tx.try_send(r).is_ok())
+    windows().last().is_some_and(|(_, tx)| tx.try_send(r).is_ok())
+}
+
+/// Asks the window `id`. Returns whether it is open.
+pub fn request_to(id: &str, r: Request) -> bool {
+    windows().iter().find(|(w, _)| w == id).is_some_and(|(_, tx)| tx.try_send(r).is_ok())
 }
 
 /// Mods in every window re-render.
 pub fn refresh_all() {
-    for tx in windows().iter() {
+    for (_, tx) in windows().iter() {
         let _ = tx.try_send(Request::Refresh);
     }
 }
@@ -567,7 +572,7 @@ pub struct Snapshot {
     pub focused: Value,
     /// Floating blocks by id: { edge, align, vertical }.
     pub floats: Value,
-    /// { platform, titlebar, buttons, maximized, fullscreen, active }.
+    /// { id, platform, titlebar, buttons, maximized, fullscreen, active }.
     pub window: Value,
 }
 
@@ -616,10 +621,10 @@ pub struct Host {
 }
 
 impl Host {
-    /// A window's host, now the front one, and where its requests arrive.
-    pub fn new() -> (Rc<Host>, async_channel::Receiver<Request>) {
+    /// The host of the window `id`, now the front one, and where its requests arrive.
+    pub fn new(id: &str) -> (Rc<Host>, async_channel::Receiver<Request>) {
         let (tx, rx) = async_channel::unbounded();
-        windows().push(tx.clone());
+        windows().push((id.to_owned(), tx.clone()));
         (Self::sending(tx), rx)
     }
 
@@ -640,10 +645,15 @@ impl Host {
     /// This window came to the front: `request` now asks it.
     pub fn front(&self) {
         let mut windows = windows();
-        if let Some(at) = windows.iter().position(|tx| tx.same_channel(&self.requests)) {
-            let tx = windows.remove(at);
-            windows.push(tx);
+        if let Some(at) = windows.iter().position(|(_, tx)| tx.same_channel(&self.requests)) {
+            let w = windows.remove(at);
+            windows.push(w);
         }
+    }
+
+    /// Whether this window is the front one.
+    pub fn is_front(&self) -> bool {
+        windows().last().is_some_and(|(_, tx)| tx.same_channel(&self.requests))
     }
 
     /// Navigation order set by the mod that lists agents, with stale entries removed and new agents appended.
