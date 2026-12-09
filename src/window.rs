@@ -3663,6 +3663,16 @@ impl AppWindow {
                 }
                 return;
             }
+            "terminal.type" => {
+                let (Some(address), Some(text)) = (Self::owned(a, "terminal"), Self::arg(a, "text")) else {
+                    return self.fail("terminal.type needs terminal and text");
+                };
+                match self.shown_terminal_view(&address, window, cx) {
+                    Ok(view) => view.update(cx, |view, _| view.type_text(text)),
+                    Err(error) => self.fail(error),
+                }
+                return;
+            }
             "terminal.select_all" => {
                 let view = match Self::owned(a, "terminal") {
                     Some(address) => self.shown_terminal_view(&address, window, cx),
