@@ -187,6 +187,53 @@ impl Document {
         }
     }
 
+    pub fn rebase_closes(&self, saved: &Self, pending: &Self) -> Option<Self> {
+        let apply = |target: &Self| -> Option<Self> {
+            let mut model = Model::default();
+            target.replace(&mut model, None);
+            for p in &self.closed_panes {
+                let next = pending.closed_panes.iter().find(|n| n.ticket == p.ticket);
+                if next == Some(p) { continue; }
+                let entry = model.closed_panes.get_mut("")?.iter_mut().find(|n| n.ticket == p.ticket)?;
+                if let Some(next) = next { entry.retiring = next.retiring; continue; }
+                if pending.spaces.iter().flat_map(|s| &s.tabs).any(|t| t.root.find(&p.pane.id).is_some()) {
+                    if entry.retiring || model.tab_of(&p.pane.id).is_some() { return None; }
+                    p.restore(&mut model, None);
+                }
+                model.closed_panes.get_mut("")?.retain(|n| n.ticket != p.ticket);
+            }
+            for p in pending.closed_panes.iter().filter(|p| !self.closed_panes.iter().any(|old| old.ticket == p.ticket)) {
+                let mut entry = crate::closed_panes::ClosedPane::capture(&model, &p.pane.id, &p.window, p.ticket)?;
+                entry.created_ms = p.created_ms;
+                model.remove_pane(&p.pane.id);
+                model.closed_panes.get_mut("")?.push(entry);
+            }
+            Some(Self::capture(&model, None))
+        };
+        if self.closed_panes == pending.closed_panes || apply(self).as_ref() != Some(pending) { return None; }
+        apply(saved)
+    }
+
+    pub fn rebase_sizes(&self, saved: &Self, mut pending: Self) -> Option<Self> {
+        let mut base = self.clone();
+        for (space, saved_space) in base.spaces.iter_mut().zip(&saved.spaces) {
+            let local_space = pending.spaces.iter_mut().find(|s| s.id == space.id);
+            let mut local_tabs = local_space.map(|s| &mut s.tabs);
+            for (tab, saved_tab) in space.tabs.iter_mut().zip(&saved_space.tabs) {
+                let mut local = local_tabs.as_mut().and_then(|ts| ts.iter_mut().find(|t| t.id == tab.id));
+                for node in saved_tab.root.walk() {
+                    let old = tab.root.find_mut(&node.id)?;
+                    if old.size != node.size {
+                        if let Some(n) = local.as_mut().and_then(|t| t.root.find_mut(&node.id))
+                            && n.size == old.size { n.size = node.size; }
+                        old.size = node.size;
+                    }
+                }
+            }
+        }
+        (base == *saved).then_some(pending)
+    }
+
     pub fn replace(&self, model: &mut Model, machine: Option<&str>) {
         let view = View::capture(model);
         let at = model.spaces.iter().position(|s| s.machine.as_deref() == machine).unwrap_or(model.spaces.len());
@@ -329,6 +376,29 @@ mod tests {
         assert!(m.space("s").is_some());
         assert!(m.space("mac/s").is_some());
     }
+    #[test]
+    fn incoming_sizes_preserve_a_pending_split_and_manual_resize() {
+        use crate::layout::Size;
+        let mut m = model();
+        m.split("p", Axis::Row, "p2", "t2");
+        m.split("p2", Axis::Row, "p3", "t3");
+        let base = Document::capture(&m, None);
+        let set = |m: &mut Model, id, w| m.tab_mut("t").unwrap().root.find_mut(id).unwrap().size = Some(Size::Weight { weight: w });
+        set(&mut m, "p", 1.0);
+        set(&mut m, "p2", 1.0);
+        let saved = Document::capture(&m, None);
+        base.replace(&mut m, None);
+        m.split("p3", Axis::Column, "p4", "t4");
+        set(&mut m, "p2", 2.0);
+        let pending = Document::capture(&m, None);
+        let merged = base.rebase_sizes(&saved, pending.clone()).unwrap();
+        set(&mut m, "p", 1.0);
+        assert_eq!(merged, Document::capture(&m, None));
+        let mut renamed = saved;
+        renamed.spaces[0].name = "elsewhere".into();
+        assert!(base.rebase_sizes(&renamed, pending).is_none());
+    }
+
     #[test]
     fn replacement_preserves_valid_view_and_falls_back_when_deleted() {
         let mut m = model();

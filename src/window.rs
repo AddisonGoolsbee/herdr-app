@@ -2192,15 +2192,21 @@ impl AppWindow {
             slot.available = slot.connected;
             slot.blocked = false;
             if slot.connected { slot.error = None; slot.notified_error = None; }
+            let on = (!machine.is_empty()).then_some(machine.as_str());
+            let rebased = if conflict {
+                slot.document.as_ref().and_then(|base| {
+                    let pending = crate::mirror::Document::capture(&self.model, on);
+                    base.rebase_closes(&document, &pending).or_else(|| base.rebase_sizes(&document, pending))
+                })
+            } else { None };
             slot.document = Some(document.clone());
             if replace {
-                let on = (!machine.is_empty()).then_some(machine.as_str());
-                document.replace(&mut self.model, on);
+                rebased.as_ref().unwrap_or(&document).replace(&mut self.model, on);
                 if first && let Some(view) = &self.initial_view { view.apply_machine(&mut self.model, on); }
                 changed = true;
             }
-            if conflict {
-                self.layout_notice("Layout changed elsewhere", "The other screen's layout is shown.", window, cx);
+            if conflict && rebased.is_none() {
+                tracing::info!(window = %self.id, machine, version, "applied core layout after conflicting edits");
             }
         }
         if let Some(machines) = machines {
