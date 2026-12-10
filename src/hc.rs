@@ -561,10 +561,9 @@ impl Core {
 
     pub fn attach(&self, terminal: &str, cols: u16, rows: u16, display: Value, resumed: bool) -> Result<Attached> {
         let size_control = self.supports_size_control();
-        let mut params = json!({"terminal": terminal, "cols": cols, "rows": rows, "history": 2000, "display": display});
+        let mut params = json!({"terminal": terminal, "cols": cols, "rows": rows, "history": 2000, "display": display, "resumed": resumed});
         if size_control {
             params["size_control"] = true.into();
-            params["resumed"] = resumed.into();
         }
         let channel_of = |result: &Value| {
             result["channel"].as_u64().map(|ch| ch as u32).ok_or_else(|| anyhow!("attach returned no channel"))
@@ -677,6 +676,45 @@ fn test_core(closed: bool) -> (Arc<Core>, mpsc::Receiver<Vec<u8>>) {
         lost,
     });
     (core, frames)
+}
+
+#[cfg(test)]
+pub enum Sent {
+    Attach(Value),
+    Resize(u16, u16),
+}
+
+/// A core without size control that gives every attach a channel and fails
+/// every other call, handing back the attaches and resizes the app sends.
+#[cfg(test)]
+pub fn recording() -> (Arc<Core>, mpsc::Receiver<Sent>) {
+    let (core, frames) = test_core(false);
+    let routes = core.routes.clone();
+    let (sent, seen) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut channels = 100;
+        for frame in frames {
+            let Some((channel, kind, payload)) = read_frame(&mut frame.as_slice()) else { continue };
+            match (channel, kind) {
+                (0, DATA) => {
+                    let request: Value = serde_json::from_slice(&payload).unwrap();
+                    let Some(reply) = routes.lock().unwrap().replies.remove(&request["id"].as_u64().unwrap()) else { continue };
+                    if request["method"] == "terminal.attach" {
+                        channels += 1;
+                        let _ = sent.send(Sent::Attach(request["params"].clone()));
+                        let _ = reply.send(Ok(json!({"channel": channels, "terminal": {}})));
+                    } else {
+                        let _ = reply.send(Err(json!({"message": "offline"})));
+                    }
+                }
+                (_, RESIZE) => {
+                    let _ = sent.send(Sent::Resize(u16::from_le_bytes([payload[0], payload[1]]), u16::from_le_bytes([payload[2], payload[3]])));
+                }
+                _ => {}
+            }
+        }
+    });
+    (core, seen)
 }
 
 #[cfg(test)]

@@ -305,7 +305,11 @@ impl AppWindow {
         }
         let scale = window.scale_factor();
         let active = self.model.active_tab().map(|t| t.id.clone());
-        for tab in self.model.tabs().filter(|t| Some(&t.id) != active.as_ref()) {
+        // Without size control the last fit wins, and another window may be showing the other spaces.
+        let own = self.model.active_space().map(|s| s.id.clone());
+        let legacy = !self.core.supports_size_control();
+        let spaces = self.model.spaces.iter().filter(|s| !legacy || Some(&s.id) == own.as_ref());
+        for tab in spaces.flat_map(|s| &s.tabs).filter(|t| Some(&t.id) != active.as_ref()) {
             for pane in tab.shown().panes() {
                 if let Some(t) = self.terms.get(&pane.id)
                     && let Some((cols, rows)) = self.shown_size(tab, &pane.id, window)

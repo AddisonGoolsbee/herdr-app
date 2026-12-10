@@ -153,6 +153,8 @@ struct Grid {
     vt: Vt,
     fitted: (u16, u16),
     size_control: bool,
+    /// Back on screen: another window may have sized it meanwhile, so the next fit tells the core.
+    shown_again: bool,
     leads: Option<bool>,
     core: Arc<Core>,
     channel: Option<u32>,
@@ -233,6 +235,8 @@ pub struct TerminalView {
     /// Its window's frames, and the one this terminal was last put on screen in.
     frames: FrameClock,
     shown_in: Cell<u64>,
+    /// Not in the window's space: attaching leaves the size to the windows showing it.
+    pub resumed: bool,
     /// When the person last typed or sent an active pointer event here.
     typed_at: Cell<Option<Instant>>,
     /// Scrolled this gesture, in lines, toward the next whole one.
@@ -358,10 +362,13 @@ impl Grid {
                 self.vt_cell = dev;
             }
         } else if self.resize_vt(cols, rows) {
+            self.shown_again &= self.channel.is_none();
             self.request_fit();
             if let Some(ch) = self.channel {
                 self.core.automatic_input(ch, &self.vt.take_replies());
             }
+        } else if self.channel.is_some() && std::mem::take(&mut self.shown_again) {
+            self.request_fit();
         }
     }
 
@@ -440,6 +447,7 @@ impl TerminalView {
                 vt: Vt::new(size_hint.0.max(2), size_hint.1.max(1)),
                 fitted: (size_hint.0.max(2), size_hint.1.max(1)),
                 size_control: core.supports_size_control(),
+                shown_again: false,
                 leads: None,
                 core: core.clone(),
                 channel: None,
@@ -468,6 +476,7 @@ impl TerminalView {
             focus_seen: false,
             pending_focus: false,
             shown_in: Cell::new(0),
+            resumed: false,
             typed_at: Cell::new(None),
             scrolled: point(0.0, 0.0),
             search_open: false,
@@ -550,14 +559,14 @@ impl TerminalView {
                     }
                 }).await;
             }
-            let Ok((cols, rows, facts)) = this.update(cx, |this, _| {
+            let Ok((cols, rows, facts, resumed)) = this.update(cx, |this, _| {
                 let mut g = this.grid.borrow_mut();
                 g.ready_to_attach();
                 let cell = device_cell(g.cell, g.scale);
                 let facts = display_update(&mut g.told_display, &vt::theme(), cell).unwrap();
-                (g.fitted.0, g.fitted.1, facts)
+                (g.fitted.0, g.fitted.1, facts, g.size_control || this.resumed)
             }) else { return };
-            let attached = cx.background_executor().spawn(async move { core.attach(&address, cols, rows, facts, true) }).await;
+            let attached = cx.background_executor().spawn(async move { core.attach(&address, cols, rows, facts, resumed) }).await;
             let Ok(Some(rx)) = this.update(cx, |this, cx| this.attached(attached, (cols, rows), cx)) else {
                 return;
             };
@@ -842,7 +851,10 @@ impl TerminalView {
 
     /// The window puts this terminal on screen in the frame it's building.
     pub fn mark_shown(&self) {
-        self.shown_in.set(self.frames.0.get());
+        let frame = self.frames.0.get();
+        if self.shown_in.replace(frame) + 1 < frame {
+            self.grid.borrow_mut().shown_again = true;
+        }
     }
 
     /// A hidden pane cannot render its focus loss.
