@@ -4069,7 +4069,7 @@ impl AppWindow {
                 let Some(pane) = Self::owned(a, "pane").or_else(|| self.model.focused_pane()) else {
                     return self.fail("no pane to resize");
                 };
-                if let Err(e) = self.resize_pane(&pane, &dir, if shrink { -amount } else { amount }) {
+                if let Err(e) = self.resize_pane(&pane, &dir, amount, shrink) {
                     return self.fail(e);
                 }
                 self.save();
@@ -4655,7 +4655,7 @@ impl AppWindow {
 
     /// Moves the divider nearest a pane along `dir`'s axis, as a mouse drag would.
     /// The border moves in `dir` whichever side of it the pane is on (like tmux).
-    fn resize_pane(&mut self, pane: &str, dir: &str, amount: f32) -> Result<(), String> {
+    fn resize_pane(&mut self, pane: &str, dir: &str, amount: f32, shrink: bool) -> Result<(), String> {
         let (axis, sign) = match dir {
             "left" => (Axis::Row, -1.0),
             "right" => (Axis::Row, 1.0),
@@ -4688,7 +4688,8 @@ impl AppWindow {
                     continue;
                 }
                 let Some(idx) = shown.iter().position(|c| c.id == path[i + 1]) else { continue };
-                let index = if sign > 0.0 {
+                // Shrinking moves the pane's opposite border toward `dir`.
+                let index = if (sign > 0.0) != shrink {
                     if idx + 1 < shown.len() { idx } else { idx - 1 }
                 } else if idx > 0 {
                     idx - 1
@@ -8858,9 +8859,9 @@ export default class TestSettings extends Settings {
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
         view.update_in(cx, |this, window, cx| {
-            let r = this.run_as("pane.resize", json!({ "pane": "p1", "direction": "right", "shrink": true }), false, window, cx);
+            let r = this.run_as("pane.resize", json!({ "pane": "p1", "direction": "left", "shrink": true }), false, window, cx);
             assert!(r.get("error").is_none(), "{r}");
-            assert_eq!(sizes(this), start, "shrink moves the same divider back");
+            assert_eq!(sizes(this), start, "shrinking left moves p1's right border back left");
             this.model.tab_mut("tb1").unwrap().root.split("p1", super::Axis::Column, crate::model::pane("p3", "t3"), "col".into());
             this.sync(window, cx);
         });

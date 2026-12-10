@@ -340,7 +340,7 @@ Focus the pane or focusable mod to the "left", "right", "up" or "down".
 
 ## `pane.resize`
 
-Move the border of a pane (default: the focused one) "left", "right", "up" or "down" by px (default 40), like dragging the divider. With shrink, move that same border the other way.
+Move the border of a pane (default: the focused one) "left", "right", "up" or "down" by px (default 40), like dragging the divider. With shrink, move the opposite border that way instead, so the pane shrinks.
 
 | Argument | Required |
 |---|---|
