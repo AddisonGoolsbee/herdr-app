@@ -168,6 +168,7 @@ pub struct TerminalView {
     link: Option<LinkTarget>,
     /// Right-clicks go to the program when it takes the mouse (Shift: the menu).
     pub right_click_to_program: bool,
+    pub text_scale: f32,
     grid: Rc<RefCell<Grid>>,
     focus: FocusHandle,
     was_focused: bool,
@@ -327,6 +328,7 @@ impl TerminalView {
             cwd: None,
             link: None,
             right_click_to_program: false,
+            text_scale: 1.0,
             grid: Rc::new(RefCell::new(Grid {
                 vt: Vt::new(size_hint.0.max(2), size_hint.1.max(1)),
                 core: core.clone(),
@@ -1794,15 +1796,21 @@ fn cell_metrics(window: &Window) -> CellMetrics {
     let id = ts.resolve_font(&cell_font(false, false));
     let (fs, scale) = (crate::settings::font_size(), window.scale_factor());
     // Asked for on every frame; changes with the font, size, scale, line height or cell width.
-    thread_local!(static LAST: Cell<Option<((FontId, u32, u32, u32, u32), CellMetrics)>> = const { Cell::new(None) });
+    // A few sizes at once: windows and panes can each have their own zoom.
+    thread_local!(static RECENT: RefCell<Vec<((FontId, u32, u32, u32, u32), CellMetrics)>> = const { RefCell::new(Vec::new()) });
     let s = crate::settings::get();
     let (line_height, cell_width) = (s.terminal_line_height, s.terminal_cell_width);
     let key = (id, fs.to_bits(), scale.to_bits(), line_height.to_bits(), cell_width.to_bits());
-    if let Some((_, metrics)) = LAST.get().filter(|(last, _)| *last == key) {
+    if let Some(metrics) = RECENT.with_borrow(|r| r.iter().find(|(k, _)| *k == key).map(|(_, m)| *m)) {
         return metrics;
     }
     let metrics = font_cell_metrics(ts, id, fs, scale, line_height, cell_width);
-    LAST.set(Some((key, metrics)));
+    RECENT.with_borrow_mut(|r| {
+        if r.len() == 8 {
+            r.remove(0);
+        }
+        r.push((key, metrics));
+    });
     metrics
 }
 
@@ -2419,6 +2427,13 @@ impl EntityInputHandler for TerminalView {
 
 impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::settings::with_text_scale(self.text_scale, || self.render_scaled(window, cx))
+    }
+}
+
+impl TerminalView {
+    fn render_scaled(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let text_scale = self.text_scale;
         self.publish_scroll_if_changed(cx);
         crate::bench::count(&crate::bench::TERMINAL);
         let terminal_focused = self.focus.is_focused(window);
@@ -2586,7 +2601,7 @@ impl Render for TerminalView {
                         grid.borrow_mut().fit(cols, rows, cell, window.scale_factor());
                     },
                     move |bounds, _, window, cx| {
-                        paint_grid(bounds, &grid_paint, focused, window, cx);
+                        crate::settings::with_text_scale(text_scale, || paint_grid(bounds, &grid_paint, focused, window, cx));
                         let view = selection_view.clone();
                         window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
                             if phase == DispatchPhase::Capture {
@@ -2741,6 +2756,7 @@ impl Render for TerminalView {
                         .child(format!("[{why}]")),
                 )
             })
+            .into_any_element()
     }
 }
 

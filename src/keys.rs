@@ -45,6 +45,9 @@ const SHIPPED_MACOS_KEYS: &[&str] = &[
     include_str!("keys/shipped/v0.1.5-keys.macos.json"),
     include_str!("keys/shipped/v0.1.15-keys.macos.json"),
     include_str!("keys/shipped/v0.1.16-keys.macos.json"),
+    include_str!("keys/shipped/multi-window-keys.macos.json"),
+    include_str!("keys/shipped/pre-pane-reopen.macos.json"),
+    include_str!("keys/shipped/pre-pane-text.macos.json"),
 ];
 
 #[derive(serde::Deserialize)]

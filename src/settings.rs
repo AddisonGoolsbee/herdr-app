@@ -8,7 +8,7 @@
 use crate::vt::Rgb;
 use gpui::{Hsla, Pixels, Rgba, px};
 use serde::{Deserialize, Serialize};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -675,6 +675,8 @@ pub fn path() -> std::path::PathBuf {
 thread_local! {
     static CURRENT: RefCell<(Rc<Settings>, Rc<Theme>)> =
         RefCell::new((Rc::new(Settings::default()), Rc::new(resolve(&GRAPHITE, &BTreeMap::new()))));
+    static ZOOM: Cell<f32> = const { Cell::new(1.0) };
+    static TEXT: Cell<f32> = const { Cell::new(1.0) };
 }
 
 const ZOOM_MIN: f32 = 0.5;
@@ -707,7 +709,7 @@ pub fn load_person() -> Result<Person, String> {
     }
     let text = std::fs::read_to_string(&p).map_err(|e| e.to_string())?;
     let person: Person = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-    if !(ZOOM_MIN..=ZOOM_MAX).contains(&person.zoom) {
+    if !valid_zoom(person.zoom) {
         return Err(format!("zoom {} is outside {ZOOM_MIN}..{ZOOM_MAX}", person.zoom));
     }
     Ok(person)
@@ -766,10 +768,10 @@ pub fn set(s: Settings) -> bool {
         let (p, mut colors) = palette(&s.theme).unwrap_or_else(|_| (GRAPHITE.clone(), BTreeMap::new()));
         colors.extend(s.colors.clone());
         let theme = resolve(&p, &colors);
+        use_zoom(s.zoom);
         if *c.borrow().0 == s && *c.borrow().1 == theme {
             return false;
         }
-        gpui_shell::set_pixel_scale(s.zoom);
         *c.borrow_mut() = (Rc::new(s), Rc::new(theme));
         true
     })
@@ -801,16 +803,34 @@ fn system_text_scale() -> f32 {
     1.0
 }
 
-/// The next zoom level in `steps` tenths (0 resets).
-pub fn next_zoom(steps: i32) -> f32 {
+/// `from` moved `steps` tenths (0 resets).
+pub fn next_zoom(from: f32, steps: i32) -> f32 {
     if steps == 0 {
         return 1.0;
     }
-    ((zoom() * 10.0).round() + steps as f32).clamp(ZOOM_MIN * 10.0, ZOOM_MAX * 10.0) / 10.0
+    ((from * 10.0).round() + steps as f32).clamp(ZOOM_MIN * 10.0, ZOOM_MAX * 10.0) / 10.0
+}
+
+pub fn valid_zoom(zoom: f32) -> bool {
+    (ZOOM_MIN..=ZOOM_MAX).contains(&zoom)
 }
 
 pub fn zoom() -> f32 {
-    get().zoom
+    ZOOM.get()
+}
+
+/// Every window keeps its own zoom: each sets it before it draws or handles anything.
+pub fn use_zoom(zoom: f32) {
+    if ZOOM.replace(zoom) != zoom {
+        gpui_shell::set_pixel_scale(zoom);
+    }
+}
+
+pub fn with_text_scale<R>(scale: f32, f: impl FnOnce() -> R) -> R {
+    let old = TEXT.replace(scale);
+    let r = f();
+    TEXT.set(old);
+    r
 }
 
 /// A designed size in px, at the current zoom.
@@ -819,7 +839,7 @@ pub fn z(v: f32) -> Pixels {
 }
 
 pub fn font_size() -> f32 {
-    get().font_size * zoom()
+    get().font_size * zoom() * TEXT.get()
 }
 
 pub fn ui_font_size() -> f32 {

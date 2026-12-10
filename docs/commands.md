@@ -259,6 +259,30 @@ Show only this pane of its tab, or all again.
 |---|---|
 | `pane` | no |
 
+## `pane.text_bigger`
+
+Make one pane's terminal text bigger (default: the focused pane), in this window.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+
+## `pane.text_smaller`
+
+Make one pane's terminal text smaller.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+
+## `pane.text_reset`
+
+One pane's terminal text back to its window's size.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+
 ## `pane.focus`
 
 Focus a pane (or the pane showing a terminal).
@@ -589,19 +613,19 @@ Use a theme (a preset or themes/<name>.json).
 
 ## `app.zoom_in`
 
-Make everything bigger.
+Make everything in this window bigger (new windows opened from it start the same).
 
 No arguments.
 
 ## `app.zoom_out`
 
-Make everything smaller.
+Make everything in this window smaller.
 
 No arguments.
 
 ## `app.zoom_reset`
 
-Back to normal size.
+This window back to normal size.
 
 No arguments.
 

@@ -78,14 +78,15 @@ its windows (default: the front one), as with `status`.
 |---|---|---|
 | `layouts/<name>.json` | the window and its whole look: blocks, theme, fonts, backgrounds, pane frames; one file per layout (`main`, `terminals`, `win98`, any you add) | live |
 | `keys.json` | what every key does | live |
-| `settings.json` | the person: zoom, sounds, fonts for every layout, worktree directory | live |
+| `settings.json` | the person: default zoom, sounds, fonts for every layout, worktree directory | live |
 | `mods/<name>/` | panels: small JavaScript programs | live (hot reload) |
 | `programs.json` | how programs show (name, icon, tile), on top of the built-in table | live |
 | `icons/` | the shipped program icons | written by Herdr (put your own elsewhere) |
 | `frame/` | the app's own screens (welcome, ...) | rewritten by Herdr on every start: don't edit, it won't stick |
 | `view.json` | this screen's selected space/tab/pane, zoom, settled tabs, recent spaces and seen attention | written by Herdr |
 | `shared.json`, `data/`, `seen.json`, `installed.json`, `window.json`, `windows.json` | mod state, bookkeeping, where the window was (size, maximized), mods' windows (spots, kept ones) | written by Herdr |
-| `windows/<id>/` | another window's own `window.json`, `view.json`, `windows.json` and `layouts/.state/` (the main window's are the ones above) | written by Herdr |
+| `zoom.json` | this window's zoom (`window`, else `settings.json`'s) and its panes' own text sizes (`panes`, by pane id) | written by Herdr |
+| `windows/<id>/` | another window's own `window.json`, `view.json`, `zoom.json`, `windows.json` and `layouts/.state/` (the main window's are the ones above) | written by Herdr |
 
 Shared state is saved atomically in the background, with the latest change winning.
 If `shared.json` is invalid, Herdr logs a warning and keeps it as
@@ -171,7 +172,7 @@ the highlighted line shows where it will land.
   from. All windows show the same spaces, tabs and terminals, with the same
   mods, keys, settings, theme and layout: switching the layout or picking a
   theme in one switches them all. Each has its own selected space, tab and
-  pane, zoom, settled tabs, other clicks on its layouts and mods' windows. The first is `main`, the others
+  pane, zoom (`app.zoom_*`) and pane text sizes, settled tabs, other clicks on its layouts and mods' windows. The first is `main`, the others
   `2`, `3`, ... (the lowest free number); each keeps its files in
   `windows/<id>/`. Closing a window while another is open forgets it and its
   folder (the main window keeps its files). On macOS, Cmd+Shift+W closes the active window without closing any spaces, tabs or terminals. Closing the last window hides Herdr until it is opened from the Dock. Quitting restores only the windows left open. The `pid` in `status` identifies the app process that owns them.
@@ -697,7 +698,7 @@ The main ones:
   (sections: `look`, `machines`, `alerts`, `updates`, `privacy`; Machines lists, updates, renames and removes ssh machines; settings edit the same files you do).
   `app.check_updates` (only a successful check reports Up to date; a failed check clears the checked time and can be retried), `app.update_core` (a newer herdr-core of this generation, terminals kept;
   never one a package manager owns), `app.welcome`, `app.whats_new`, `app.feedback {message?, from?}` (from `"person"` or `"agent"`; opens a review window, where the person can paste up to 3 screenshots; never sends until the person clicks Send), `app.reset`,
-  `app.theme {name}`, `app.zoom_in`, `app.zoom_out`, `app.zoom_reset`,
+  `app.theme {name}`, `app.zoom_in`, `app.zoom_out`, `app.zoom_reset` (this window only; a window opened from it starts at its zoom),
   `app.update` (restart into a downloaded update).
   Add machine lists all named ssh-config hosts in a scrollable list. Machines
   that need a password, a new host key or herdr-core installed show what to run

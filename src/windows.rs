@@ -74,6 +74,7 @@ pub fn copy(from: &str, cx: &App) -> String {
     let (src, dst) = (dir(from), dir(&id));
     let _ = std::fs::create_dir_all(dst.join("layouts/.state"));
     let _ = std::fs::copy(src.join("view.json"), dst.join("view.json"));
+    let _ = std::fs::copy(src.join("zoom.json"), dst.join("zoom.json"));
     for e in std::fs::read_dir(src.join("layouts/.state")).into_iter().flatten().flatten() {
         let _ = std::fs::copy(e.path(), dst.join("layouts/.state").join(e.file_name()));
     }

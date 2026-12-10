@@ -23,6 +23,7 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use gpui_shell::action::ShellAction;
 use gpui_shell::{ShellRoot, ShellRuntime, Watcher};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -299,6 +300,68 @@ fn clone_layout(id: &str, name: &str, to: &str) -> std::io::Result<()> {
     result
 }
 
+/// Pointer handlers run at this window's zoom, whichever window drew last.
+fn zoom_scope(zoom: f32) -> impl IntoElement {
+    fn at<E: MouseEvent>(zoom: f32, window: &mut Window) {
+        window.on_mouse_event(move |_: &E, phase, _, _| {
+            if phase == DispatchPhase::Capture {
+                settings::use_zoom(zoom);
+            }
+        });
+    }
+    canvas(|_, _, _| {}, move |_, _, window, _| {
+        at::<MouseDownEvent>(zoom, window);
+        at::<MouseUpEvent>(zoom, window);
+        at::<MouseMoveEvent>(zoom, window);
+        at::<ScrollWheelEvent>(zoom, window);
+    })
+    .absolute()
+}
+
+fn zoom_steps(command: &str) -> i32 {
+    match command.rsplit('_').next() {
+        Some("in" | "bigger") => 1,
+        Some("out" | "smaller") => -1,
+        _ => 0,
+    }
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct WindowZoom {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    window: Option<f32>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    panes: BTreeMap<String, f32>,
+}
+
+impl WindowZoom {
+    fn load(id: &str) -> Self {
+        let path = crate::windows::dir(id).join("zoom.json");
+        let Ok(text) = std::fs::read_to_string(&path) else { return Self::default() };
+        match serde_json::from_str::<Self>(&text) {
+            Ok(mut z) => {
+                z.window = z.window.filter(|&w| settings::valid_zoom(w));
+                z.panes.retain(|_, s| settings::valid_zoom(*s));
+                z
+            }
+            Err(e) => {
+                tracing::warn!("{}: {e}", path.display());
+                Self::default()
+            }
+        }
+    }
+
+    fn save(&self, id: &str) {
+        let dir = crate::windows::dir(id);
+        let _ = std::fs::create_dir_all(&dir);
+        write_atomic(&dir.join("zoom.json"), &(serde_json::to_string_pretty(self).unwrap_or_default() + "\n"));
+    }
+
+    fn text(&self, pane: &str) -> f32 {
+        self.panes.get(pane).copied().unwrap_or(1.0)
+    }
+}
+
 struct Term {
     view: Entity<TerminalView>,
     address: String,
@@ -461,6 +524,7 @@ pub struct AppWindow {
     written_view: String,
     /// settings.json: zoom and sounds.
     person: settings::Person,
+    zoom: WindowZoom,
     /// What the last command made or why it didn't (for callers that wait for it).
     reply: Option<Value>,
     /// The `where` label last written per terminal address.
@@ -584,6 +648,7 @@ impl AppWindow {
             layout_file_ok: true,
             written_view: String::new(),
             person: settings::Person::default(),
+            zoom: WindowZoom::load(&id),
             reply: None,
             written_where: HashMap::new(),
             written_seen: HashMap::new(),
@@ -938,27 +1003,14 @@ impl AppWindow {
 
     // ---- config files ------------------------------------------------------
 
-    /// Changes settings.json from inside the app (the zoom keys). If the file
-    /// is broken mid-edit, the change applies for now without touching it.
-    fn write_person(&mut self, change: impl FnOnce(&mut settings::Person), window: &mut Window, cx: &mut Context<Self>) {
-        let broken = settings::load_person().is_err();
-        change(&mut self.person);
-        if !broken {
-            if let Err(e) = settings::write_person(&self.person) {
-                tracing::warn!("cannot write settings.json: {e}");
-            }
-            self.watched.settings = mtime(&settings::path());
-        }
-        self.apply_look(window, cx);
-    }
-
     /// Runs with the shown layout's look (its root node) at the person's zoom.
     fn apply_look(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // A layout's fonts arrive with its mod: added since the start, they load now.
         if settings::load_home_fonts(cx) {
             mods::note_fonts(cx);
         }
-        let s = settings::Settings::compose(&self.person, &self.chrome.look, self.system_dark);
+        let mut s = settings::Settings::compose(&self.person, &self.chrome.look, self.system_dark);
+        s.zoom = self.zoom();
         let problems = s.problems();
         if !problems.is_empty() {
             self.report_layout(&problems.join("; "));
@@ -1495,6 +1547,10 @@ impl AppWindow {
         self.reply = Some(json!({ "window": id }));
     }
 
+    fn zoom(&self) -> f32 {
+        self.zoom.window.unwrap_or(self.person.zoom)
+    }
+
     fn shows_tab(&self) -> bool {
         self.chrome.visible_blocks().iter().any(|n| matches!(n.content(), Some(Content::Context { .. })))
     }
@@ -1631,6 +1687,8 @@ impl AppWindow {
                 }
             });
             let focus = view.read(cx).focus_handle().clone();
+            let text_scale = self.zoom.text(&id);
+            view.update(cx, |v, _| v.text_scale = text_scale);
             if let Some(previous) = self.terms.insert(id, Term { view, address, focus, _sub: sub }) {
                 self.publish_selection(&previous.address, window, cx);
             }
@@ -3071,6 +3129,7 @@ impl AppWindow {
     /// Runs a command and says what it made or why not. Scripts and agents
     /// (`person: false`) never get a dialog: a missing argument is an error.
     fn run_as(&mut self, name: &str, mut args: Value, person: bool, window: &mut Window, cx: &mut Context<Self>) -> Value {
+        settings::use_zoom(self.zoom());
         // A mod someone edited under 0.1.0 still says project.* / context.*.
         let current = crate::keys::current(name);
         let name = current.as_str();
@@ -3766,12 +3825,28 @@ impl AppWindow {
                 self.share_pick();
             }
             "app.zoom_in" | "app.zoom_out" | "app.zoom_reset" => {
-                let zoom = settings::next_zoom(match name {
-                    "app.zoom_in" => 1,
-                    "app.zoom_out" => -1,
-                    _ => 0,
+                self.zoom.window = Some(settings::next_zoom(self.zoom(), zoom_steps(name)));
+                self.zoom.save(&self.id);
+                self.apply_look(window, cx);
+            }
+            "pane.text_bigger" | "pane.text_smaller" | "pane.text_reset" => {
+                let Some(pane) = Self::owned(a, "pane").or_else(|| self.focused_pane.clone()) else {
+                    return self.fail("no pane is focused");
+                };
+                let Some(term) = self.terms.get(&pane) else {
+                    return self.fail(format!("pane {pane:?} shows no terminal here"));
+                };
+                let scale = settings::next_zoom(self.zoom.text(&pane), zoom_steps(name));
+                term.view.update(cx, |v, cx| {
+                    v.text_scale = scale;
+                    cx.notify();
                 });
-                self.write_person(|p| p.zoom = zoom, window, cx);
+                if scale == 1.0 {
+                    self.zoom.panes.remove(&pane);
+                } else {
+                    self.zoom.panes.insert(pane, scale);
+                }
+                self.zoom.save(&self.id);
             }
             "app.quit" => cx.quit(),
             "app.update" => {
@@ -4102,6 +4177,7 @@ impl AppWindow {
     }
 
     fn handle(&mut self, req: Request, window: &mut Window, cx: &mut Context<Self>) {
+        settings::use_zoom(self.zoom());
         match req {
             Request::Run { name, args } => self.run(&name, args, window, cx),
             Request::OpenOverlay { id, spec } => self.open_overlay(id, spec, window, cx),
@@ -4215,6 +4291,7 @@ impl AppWindow {
     // ---- mods on disk ----------------------------------------------------
 
     fn poll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        settings::use_zoom(self.zoom());
         self.expire_closes(cx);
         self.flush_documents(false, window, cx);
         let ready = Self::update_label();
@@ -4273,6 +4350,7 @@ impl AppWindow {
 
     /// Files people or agents edited: apply what they change.
     fn files_changed(&mut self, changed: Vec<std::path::PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        settings::use_zoom(self.zoom());
         for path in changed_asset_paths(&mods::app_dir(), &changed) {
             invalidate_asset(&path, window, cx);
         }
@@ -5373,6 +5451,7 @@ impl Render for AppWindow {
         let _timed = crate::bench::timed(&crate::bench::WINDOW_US);
         crate::bench::frame_start();
         self.frames.next_frame();
+        settings::use_zoom(self.zoom());
         window.set_rem_size(px(settings::ui_font_size()));
         // A terminal the person clicked into becomes the focused pane.
         let clicked = self
@@ -5492,6 +5571,7 @@ impl Render for AppWindow {
                     this.flush_documents(false, window, cx);
                 }
             }))
+            .child(zoom_scope(self.zoom()))
             .child(tree)
             .children(overlays)
             .children(tracker)
@@ -7554,6 +7634,7 @@ export default class Probe extends View {
         main.update_in(cx, |this, window, cx| {
             this.run("layout.hide", json!({ "id": "a" }), window, cx);
             this.documents.get_mut("").unwrap().document = Some(crate::mirror::Document::capture(&this.model, None));
+            this.run("app.zoom_in", json!({}), window, cx);
         });
         assert_eq!(new(cx), json!({ "window": "2" }));
         let two = home.join("windows/2");
@@ -7571,8 +7652,15 @@ export default class Probe extends View {
             this.update(cx, |this, _| {
                 assert_eq!(this.layout_name, "test");
                 assert!(this.chrome.find("a").unwrap().hidden, "it shows the clicks");
+                assert_eq!(this.zoom(), 1.1, "its zoom");
             });
         });
+        second.update(|window, cx| {
+            let this = window.root::<super::AppWindow>().unwrap().unwrap();
+            this.update(cx, |this, cx| this.run("app.zoom_out", json!({}), window, cx));
+            this.update(cx, |this, _| assert_eq!(this.zoom(), 1.0));
+        });
+        assert_eq!(main.update(cx, |this, _| this.zoom()), 1.1, "zooming one window leaves the others");
 
         // Numbers: the lowest that no open window and no kept folder has.
         assert_eq!(new(cx), json!({ "window": "3" }));

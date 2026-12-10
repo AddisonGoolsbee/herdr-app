@@ -167,7 +167,8 @@ impl AppWindow {
         let (y, x) = padding(context);
         let size = inset(area, 2.0 * x * zoom, 2.0 * y * zoom);
         let size = pane_size(shown, size, pane, frame, focused, zoom)?;
-        Some(crate::terminal::grid_size(size, crate::terminal::cell_size(window)))
+        let cell = settings::with_text_scale(self.zoom.text(pane), || crate::terminal::cell_size(window));
+        Some(crate::terminal::grid_size(size, cell))
     }
 
     /// Use the full split layout even if it has never been drawn unzoomed.
@@ -219,6 +220,7 @@ impl AppWindow {
                 if let Some(t) = self.terms.get(&pane.id)
                     && let Some((cols, rows)) = self.shown_size(tab, &pane.id, window)
                 {
+                    let cell = settings::with_text_scale(self.zoom.text(&pane.id), || crate::terminal::cell_size(window));
                     t.view.read(cx).fit(cols, rows, cell, scale);
                 }
             }

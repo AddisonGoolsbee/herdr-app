@@ -61,8 +61,8 @@ export function playSound(sound: string): null;
  * New spaces and tabs take focus by default. Boolean focus: false keeps the shown
  * space, selected tab and keyboard focus; background tabs are appended in creation order.
  * With no space shown, a new space is shown even with focus: false.
- * Panes: pane.split {direction: "right" | "down", pane?}, pane.close {pane?}, pane.zoom {pane?},
- *   pane.focus {pane | terminal}, pane.go {direction}, pane.swap {pane?, direction | target}.
+ * Panes: pane.split {direction: "right" | "down", pane?}, pane.close {pane?, undo?}, pane.reopen {ticket?}, pane.end {pane?}, pane.zoom {pane?}, pane.text_bigger|text_smaller|text_reset {pane?},
+ *   pane.focus {pane | terminal}, pane.go {direction}, pane.swap {pane?, direction | target}, pane.resize {direction, shrink?}.
  *   Pane menus get target { pane, terminal }.
  * Terminals: terminal.open {argv?, folder?, place?: "tab" | "right" | "down"}, terminal.kill {terminal},
  *   terminal.keep {terminal, place?} (a running one without a pane, e.g. a sub-agent, gets one),
