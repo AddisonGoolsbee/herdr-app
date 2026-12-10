@@ -4065,10 +4065,11 @@ impl AppWindow {
             "pane.resize" => {
                 let dir = Self::owned(a, "direction").unwrap_or_default();
                 let amount = a.get("px").and_then(Value::as_f64).unwrap_or(40.0) as f32;
+                let shrink = a.get("shrink").and_then(Value::as_bool).unwrap_or(false);
                 let Some(pane) = Self::owned(a, "pane").or_else(|| self.model.focused_pane()) else {
                     return self.fail("no pane to resize");
                 };
-                if let Err(e) = self.resize_pane(&pane, &dir, amount) {
+                if let Err(e) = self.resize_pane(&pane, &dir, if shrink { -amount } else { amount }) {
                     return self.fail(e);
                 }
                 self.save();
@@ -8840,7 +8841,7 @@ export default class TestSettings extends Settings {
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let sizes = |this: &super::AppWindow| serde_json::to_value(&this.model.tab("tb1").unwrap().root).unwrap();
-        view.update_in(cx, |this, window, cx| {
+        let start = view.update_in(cx, |this, window, cx| {
             let before = sizes(this);
             let r = this.run_as("pane.resize", json!({ "pane": "p1", "direction": "sideways" }), false, window, cx);
             assert!(r.get("error").is_some(), "{r}");
@@ -8853,6 +8854,13 @@ export default class TestSettings extends Settings {
             let r = this.run_as("pane.resize", json!({ "pane": "p1", "direction": "right" }), false, window, cx);
             assert!(r.get("error").is_none(), "{r}");
             assert_ne!(sizes(this), before, "the divider moved");
+            before
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        view.update_in(cx, |this, window, cx| {
+            let r = this.run_as("pane.resize", json!({ "pane": "p1", "direction": "right", "shrink": true }), false, window, cx);
+            assert!(r.get("error").is_none(), "{r}");
+            assert_eq!(sizes(this), start, "shrink moves the same divider back");
             this.model.tab_mut("tb1").unwrap().root.split("p1", super::Axis::Column, crate::model::pane("p3", "t3"), "col".into());
             this.sync(window, cx);
         });
