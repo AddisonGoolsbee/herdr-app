@@ -348,11 +348,12 @@ Swap a pane (default: the focused one) with its neighbor in a direction, or with
 
 ## `terminal.peek`
 
-Peek at a running terminal over the tab, with keep-as-tab and close controls.
+Peek at a running terminal over the tab, with keep-as-tab and close controls; escape: "close" makes Esc close it instead of reaching the terminal.
 
 | Argument | Required |
 |---|---|
 | `terminal` | yes |
+| `escape` | no |
 
 ## `terminal.show`
 

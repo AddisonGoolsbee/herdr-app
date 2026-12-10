@@ -658,7 +658,7 @@ The main ones:
   only with sh, bash, zsh, dash, ksh or fish: other shells (nushell) and Windows don't give
   `argv` that shell's PATH, and a split there runs `argv` directly), `terminal.kill {terminal}`,
   `terminal.keep {terminal, place?}`, `terminal.park {terminal}`,
-  `terminal.peek {terminal}` (peek over the tab, with keep-as-tab and close),
+  `terminal.peek {terminal, escape?}` (peek over the tab, with keep-as-tab and close; `escape: "close"` makes Esc close it instead of reaching its terminal),
   `terminal.show {terminal?, pane?}`, `terminal.search` (screen and scrollback;
   find bar state stays with that terminal), `terminal.select_all {terminal?}` (selects the whole
   screen and scrollback for copying; only the alternate screen in vim and similar apps;

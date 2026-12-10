@@ -448,6 +448,8 @@ struct Overlay {
     modal: bool,
     /// `frame: "none"`: no border, corners, shadow or background; the mod draws its own.
     bare: bool,
+    /// `escape: "close"`: Esc closes it even while its terminal has the keyboard.
+    escape_closes: bool,
     /// A window: where its top left is (None: centered) and its name (`key`).
     place: Option<Point<Pixels>>,
     key: Option<String>,
@@ -1724,7 +1726,7 @@ impl AppWindow {
             self.host.track_pane_view(id.clone(), &view);
             let (block, addr) = (id.clone(), address.clone());
             let sub = cx.subscribe_in(&view, window, move |this, _, ev: &TerminalEvent, window, cx| match ev {
-                TerminalEvent::Peek(address) => this.peek_terminal(address, window, cx),
+                TerminalEvent::Peek(address) => this.peek_terminal(address, None, window, cx),
                 TerminalEvent::TitleChanged => this.publish(cx),
                 TerminalEvent::ScrollChanged => {
                     this.host.panes_scrolled();
@@ -1885,7 +1887,7 @@ impl AppWindow {
     /// reload), it goes to the top dialog, else the shown agent or focused pane,
     /// else the window, where the app's keys work.
     fn restore_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let dialog = self.overlays.iter().rev().find(|o| o.kind.modal_keys()).map(|o| o.focus.clone());
+        let dialog = self.overlays.iter().rev().find(|o| o.kind.modal_keys()).map(|o| self.overlay_focus(o));
         // A mod block holding the keyboard gets it back (a popup over it closed).
         if dialog.is_none() && self.focused_block.as_ref().is_some_and(|b| self.mod_block_shown(b)) {
             self.focus.focus(window, cx);
@@ -1901,6 +1903,13 @@ impl AppWindow {
             None
         };
         dialog.or(shown).unwrap_or_else(|| self.focus.clone()).focus(window, cx);
+    }
+
+    /// A layout overlay's keyboard goes to its first terminal (a peek), else to its frame.
+    fn overlay_focus(&self, o: &Overlay) -> FocusHandle {
+        o.layout.as_ref()
+            .and_then(|l| l.visible_blocks().into_iter().find(|n| matches!(n.content(), Some(Content::Terminal { .. }))).and_then(|n| self.terms.get(&n.id)))
+            .map_or_else(|| o.focus.clone(), |t| t.focus.clone())
     }
 
     /// The terminal view a pane shows: the swapped-in one, else its own.
@@ -3614,7 +3623,8 @@ impl AppWindow {
                 if !self.live.contains_key(t) {
                     return self.fail(format!("no running terminal {t:?}"));
                 }
-                self.peek_terminal(t, window, cx);
+                let escape = Self::arg(a, "escape").map(str::to_owned);
+                self.peek_terminal(t, escape, window, cx);
             }
             "terminal.show" => {
                 let pane = Self::owned(a, "pane").or_else(|| self.model.focused_pane());
@@ -4133,7 +4143,6 @@ impl AppWindow {
             }
             self.copies.insert(slot.clone(), copy);
         }
-        let first_term = layout.as_ref().and_then(|l| l.visible_blocks().into_iter().find(|n| matches!(n.content(), Some(Content::Terminal { .. }))).map(|n| n.id.clone()));
         let has_layout = layout.is_some();
         self.overlays.push(Overlay {
             id,
@@ -4148,6 +4157,7 @@ impl AppWindow {
             fit,
             modal: spec.get("modal").and_then(Value::as_bool).unwrap_or(false),
             bare: spec.get("frame").and_then(Value::as_str) == Some("none"),
+            escape_closes: spec.get("escape").and_then(Value::as_str) == Some("close"),
             place,
             key: key.clone(),
             frame: spec.get("mod").and_then(Value::as_str).is_some_and(|m| m.starts_with("frame-")),
@@ -4162,9 +4172,9 @@ impl AppWindow {
         if has_layout {
             self.sync(window, cx);
             if kind.modal_keys()
-                && let Some(t) = first_term.and_then(|b| self.terms.get(&b))
+                && let Some(o) = self.overlays.last()
             {
-                t.focus.focus(window, cx);
+                self.overlay_focus(o).focus(window, cx);
             }
         } else {
             self.publish_shown_copies();
@@ -4172,10 +4182,11 @@ impl AppWindow {
         cx.notify();
     }
 
-    fn peek_terminal(&mut self, address: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn peek_terminal(&mut self, address: &str, escape: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         self.close_overlay("terminal-peek", window, cx);
         self.open_overlay("terminal-peek".into(), json!({
             "kind": "dialog",
+            "escape": escape,
             "width": 0.8,
             "height": 0.8,
             "layout": {
@@ -5014,7 +5025,7 @@ impl AppWindow {
                 .id(SharedString::from(format!("ov-{}", o.id)))
                 .track_focus(&o.focus)
                 // Esc stays with terminals (agents use it to interrupt) and windows.
-                .when(o.layout.is_none() && o.kind.modal_keys(), |d| d.key_context("Overlay"))
+                .when((o.layout.is_none() || o.escape_closes) && o.kind.modal_keys(), |d| d.key_context("Overlay"))
                 .when(sized(o.size.width), |d| d.w(w))
                 .when(sized(o.size.height), |d| if o.fit { d.max_h(h) } else { d.h(h) })
                 .when(!o.bare, |d| d.bg(c("popover")).border_1().border_color(c("border")).rounded(settings::z(8.0)).shadow_lg())

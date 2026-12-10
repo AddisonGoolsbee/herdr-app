@@ -67,7 +67,7 @@ export function playSound(sound: string): null;
  * Terminals: terminal.open {argv?, folder?, place?: "tab" | "right" | "down"}, terminal.kill {terminal},
  *   terminal.keep {terminal, place?} (a running one without a pane, e.g. a sub-agent, gets one),
  *   terminal.park {terminal} (its pane goes, it keeps running; the menu's "Send back"),
- *   terminal.peek {terminal} (peek over the tab, with keep-as-tab and close),
+ *   terminal.peek {terminal, escape?} (peek over the tab, with keep-as-tab and close; escape: "close" makes Esc close it),
  *   terminal.show {terminal?, pane?} (shown in the pane for now, in place of its own), terminal.copy, terminal.paste,
  *   terminal.select {terminal?, at?: {row, col} | "cursor", mode?: "cell" | "word" | "line"} (replaces the selection; defaults to cursor and cell).
  *   terminal.adjust_selection {terminal?, direction: "left" | "right" | "up" | "down" | "page_up" | "page_down" | "home" | "end" | "line_start" | "line_end"} (moves the inclusive moving end; view follows; fails without selection).
@@ -414,6 +414,8 @@ export interface OverlaySpec {
   modal?: boolean;
   /** "none": no border, rounded corners, shadow or background around it; the mod draws its own. */
   frame?: "none";
+  /** "close": Esc closes it even while one of its terminals has the keyboard. */
+  escape?: "close";
   /** A window's name: it remembers where it was dropped and opens there next time; opening the
    *  same key again replaces the open one, in its place. */
   key?: string;
