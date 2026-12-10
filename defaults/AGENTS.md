@@ -613,6 +613,19 @@ The main ones:
   `pane.swap {pane?, direction | target}`.
   `pane.zoom` also makes the pane its tab's focused one (the tab isn't
   selected); on the zoomed pane it unzooms and focus stays.
+  `pane.resize` moves an edge of the focused pane 80 px toward `direction`: the edge
+  on that side, growing it, or with `shrink: true` (or when it can't grow that way) the
+  opposite edge, shrinking it.
+  `pane.restore` grows a minimized pane (under 120 px wide or tall; default: the focused
+  one) of the shown tab to 480 px wide or 240 px tall, taking the room from its nearest
+  neighbors without minimizing them. A pane that isn't minimized is left alone, so a
+  pane header can run it on every click.
+  `pane.minimize` is its opposite: it shrinks the pane to its header along its split and
+  shares the room among the neighbors there that aren't minimized, in proportion to
+  their sizes. When all of them are minimized already, it minimizes the pane's whole
+  group one split further out, so it never squeezes a pane that has room. A pane
+  that is minimized already, either way, is left alone, unless `toggle` is true: then
+  it is restored as by `pane.restore`.
   `pane.go` prefers the most recently focused pane along the nearest edge in that
   direction; unvisited panes fall back to overlap, then top/left layout order.
   `pane.go` also reaches visible mods whose `mod.json` says `"focusable": true`, and

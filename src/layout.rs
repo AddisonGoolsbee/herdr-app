@@ -587,6 +587,7 @@ impl Node {
     pub fn remove(&mut self, id: &str) -> Option<Node> {
         let removed = remove_inner(self, id)?;
         collapse(self);
+        fill_fixed_splits(self);
         Some(removed)
     }
 
@@ -732,6 +733,19 @@ fn collapse(node: &mut Node) {
                 *n = only;
             }
         }
+    }
+}
+
+/// A split left holding only fixed-size children (minimized panes) lets its last one
+/// take the room, so no space goes unused.
+fn fill_fixed_splits(node: &mut Node) {
+    let split = matches!(node.kind, Kind::Row { .. } | Kind::Column { .. });
+    let Some(c) = node.children_mut() else { return };
+    c.iter_mut().for_each(fill_fixed_splits);
+    if split && c.iter().filter(|n| !n.hidden).all(|n| matches!(n.size, Some(Size::Px { .. })))
+        && let Some(last) = c.iter_mut().rev().find(|n| !n.hidden)
+    {
+        last.size = Some(Size::Weight { weight: 1.0 });
     }
 }
 
@@ -902,6 +916,17 @@ mod tests {
         let mut root = Node::container("ctx", Axis::Row, vec![term("x"), term("y")]);
         root.remove("y");
         assert_eq!((root.id.as_str(), root.children().len()), ("ctx", 1));
+    }
+
+    #[test]
+    fn closing_the_last_flexible_pane_lets_a_minimized_one_fill_the_split() {
+        let mut m = term("m");
+        m.size = Some(Size::Px { px: 32.0 });
+        let mut root = Node::container("ctx", Axis::Row, vec![m.clone(), term("a"), m.clone()]);
+        root.children_mut().unwrap()[2].id = "m2".into();
+        root.remove("a");
+        assert_eq!(root.find("m").unwrap().size, Some(Size::Px { px: 32.0 }));
+        assert_eq!(root.find("m2").unwrap().size, Some(Size::Weight { weight: 1.0 }));
     }
 
     #[test]

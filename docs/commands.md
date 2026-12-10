@@ -259,6 +259,32 @@ Focus the pane or focusable mod to the "left", "right", "up" or "down".
 |---|---|
 | `direction` | yes |
 
+## `pane.resize`
+
+Move an edge of the focused pane 80 px toward "left", "right", "up" or "down": the edge on that side (grows the pane), or with shrink true or when it can't grow that way, the opposite edge (shrinks it).
+
+| Argument | Required |
+|---|---|
+| `direction` | yes |
+| `shrink` | no |
+
+## `pane.restore`
+
+If a pane (default: the focused one) is minimized, under 120 px wide or tall, grow it to 480 px wide or 240 px tall, taking the room from its neighbors without minimizing them.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+
+## `pane.minimize`
+
+Shrink a pane (default: the focused one) to its header along its split, giving the room to neighbors that aren't minimized; if none has room, minimize its group one split further out. A minimized pane is left alone, or restored as by pane.restore with toggle: true.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+| `toggle` | no |
+
 ## `pane.swap`
 
 Swap a pane (default: the focused one) with its neighbor in a direction, or with another pane of its tab (target). Give exactly one of direction or target.

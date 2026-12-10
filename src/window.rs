@@ -8,6 +8,7 @@ use crate::hc::Core;
 mod floats;
 mod movable;
 mod pane_drag;
+mod pane_resize;
 mod pane_size;
 mod titlebar;
 
@@ -3341,6 +3342,24 @@ impl AppWindow {
                 }
                 return self.go(dir, window, cx);
             }
+            "pane.resize" => {
+                let shrink = a.get("shrink").and_then(Value::as_bool).unwrap_or(false);
+                if let Err(e) = self.resize_pane(Self::arg(a, "direction").unwrap_or_default(), shrink, cx) {
+                    return self.fail(e);
+                }
+            }
+            "pane.restore" => {
+                let Some(p) = Self::arg(a, "pane").map(str::to_owned).or_else(|| self.model.active_tab().and_then(|t| t.focused_pane())) else { return self.fail("no such pane") };
+                self.restore_pane(&p, cx);
+            }
+            "pane.minimize" => {
+                let Some(p) = Self::arg(a, "pane").map(str::to_owned).or_else(|| self.model.active_tab().and_then(|t| t.focused_pane())) else { return self.fail("no such pane") };
+                if a.get("toggle") == Some(&Value::Bool(true)) && self.pane_minimized(&p) {
+                    self.restore_pane(&p, cx);
+                } else {
+                    self.minimize_pane(&p, cx);
+                }
+            }
             "pane.swap" => {
                 let by = match swap_by(a) {
                     Ok(by) => by,
@@ -4706,28 +4725,32 @@ impl AppWindow {
     fn drag_to(&mut self, pos: Point<Pixels>) {
         let Some(d) = &self.drag else { return };
         let (container, index, axis) = (d.container.clone(), d.index, d.axis);
-        let Some(node) = self.find_node_mut(&container).map(|n| n.clone()) else { return };
-        if !node.resizable() { return; }
+        let p = f32::from(match axis { Axis::Row => pos.x, Axis::Column => pos.y }) / settings::zoom();
+        self.resize_split(&container, index, axis, |start, _| p - start);
+    }
+
+    /// Sets the size of the shown child before boundary `index` to `new_a(its start, its size)`,
+    /// in unzoomed px, taking the difference from the child after it. False when nothing moved.
+    fn resize_split(&mut self, container: &str, index: usize, axis: Axis, new_a: impl FnOnce(f32, f32) -> f32) -> bool {
+        let Some(node) = self.find_node_mut(container).map(|n| n.clone()) else { return false };
+        if !node.resizable() { return false; }
         let shown: Vec<&Node> = node.children().iter().filter(|c| !c.hidden).collect();
-        let (Some(a), Some(b)) = (shown.get(index), shown.get(index + 1)) else { return };
+        let (Some(a), Some(b)) = (shown.get(index), shown.get(index + 1)) else { return false };
         let bounds = self.bounds.borrow();
-        let (Some(ba), Some(bb)) = (bounds.get(&a.id).copied(), bounds.get(&b.id).copied()) else { return };
+        let (Some(ba), Some(bb)) = (bounds.get(&a.id).copied(), bounds.get(&b.id).copied()) else { return false };
         drop(bounds);
-        let (start, p) = match axis {
-            Axis::Row => (f32::from(ba.left()), f32::from(pos.x)),
-            Axis::Column => (f32::from(ba.top()), f32::from(pos.y)),
-        };
+        let start = f32::from(match axis { Axis::Row => ba.left(), Axis::Column => ba.top() });
         let (la, lb) = match axis {
             Axis::Row => (f32::from(ba.size.width), f32::from(bb.size.width)),
             Axis::Column => (f32::from(ba.size.height), f32::from(bb.size.height)),
         };
         // Measured on screen; sizes are stored as designed (unzoomed).
         let zoom = settings::zoom();
-        let (la, lb, start, p) = (la / zoom, lb / zoom, start / zoom, p / zoom);
+        let (la, lb, start) = (la / zoom, lb / zoom, start / zoom);
         let total = la + lb;
         // Squeezed and zero-size siblings cannot both keep the drag minimum.
-        if total <= 48.0 { return; }
-        let mut new_a = (p - start).clamp(24.0, total - 24.0);
+        if total <= 48.0 { return false; }
+        let mut new_a = new_a(start, la).clamp(24.0, total - 24.0);
         if let Some(min) = a.min {
             new_a = new_a.max(min);
         }
@@ -4735,10 +4758,16 @@ impl AppWindow {
             new_a = new_a.min(max);
         }
         let new_a = new_a.min(total - 24.0);
+        if (new_a - la).abs() < 0.5 { return false; }
         let (a_id, b_id) = (a.id.clone(), b.id.clone());
         let (sa, sb) = (a.size, b.size);
-        let Some(parent) = self.find_node_mut(&container) else { return };
-        let Some(children) = parent.children_mut() else { return };
+        let in_tab = self.chrome.find(container).is_none();
+        let Some(parent) = self.find_node_mut(container) else { return false };
+        let Some(children) = parent.children_mut() else { return false };
+        if in_tab {
+            pane_resize::set_sizes(children, &[a_id, b_id], &[la, lb], &[new_a, total - new_a], None);
+            return true;
+        }
         let set = |children: &mut Vec<Node>, id: &str, s: Span| {
             if let Some(n) = children.iter_mut().find(|n| n.id == id) {
                 n.size = Some(s);
@@ -4755,6 +4784,7 @@ impl AppWindow {
                 set(children, &b_id, Span::Weight { weight: sum * (total - new_a) / total });
             }
         }
+        true
     }
 
     fn render_overlays(&self, viewport: Size<Pixels>, cx: &mut Context<Self>) -> Vec<AnyElement> {
