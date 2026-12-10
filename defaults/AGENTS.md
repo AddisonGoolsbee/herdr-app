@@ -563,6 +563,7 @@ shortcuts must then be added by hand.
   Existing `keys.json` files don't need to change.
 - The macOS menu bar runs the same commands and shows the key that keys.json
   binds to each (string actions only). Rebinding updates the menus live.
+- On macOS, enabled shortcuts in Herdr > Services run before Herdr's key bindings or terminal input.
 - Terminal keys honor the program's negotiated Kitty mode, including on Windows.
 - Windows terminal Escape stays separate from the following key.
 - Search: `ctrl-shift-f` (Cmd-F on macOS) opens a find bar inside the focused terminal;

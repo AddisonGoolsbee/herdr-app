@@ -684,7 +684,7 @@ struct MacWindowState {
     close_callback: Option<Box<dyn FnOnce()>>,
     appearance_changed_callback: Option<Box<dyn FnMut()>>,
     input_handler: Option<PlatformInputHandler>,
-    last_key_equivalent: Option<KeyDownEvent>,
+    last_key_equivalent: Option<(f64, u16)>,
     last_left_mouse_down_event: Option<Retained<Objc2Object>>,
     synthetic_drag_counter: usize,
     traffic_light_position: Option<Point<Pixels>>,
@@ -2598,6 +2598,52 @@ extern "C" fn handle_key_equivalent(this: &Object, _: Sel, native_event: id) -> 
     handle_key_event(this, native_event, true)
 }
 
+fn perform_service_shortcut(event: id) -> BOOL {
+    unsafe {
+        let app = NSApplication::sharedApplication(nil);
+        let services: id = msg_send![app, servicesMenu];
+        let key = event.charactersIgnoringModifiers();
+        if services == nil || key == nil || key.length() == 0 {
+            return NO;
+        }
+        run_matching_service(services, key, event.modifierFlags())
+    }
+}
+
+fn run_matching_service(menu: id, key: id, flags: NSEventModifierFlags) -> BOOL {
+    unsafe {
+        // AppKit populates Services lazily. Reading accessibilityChildren materializes
+        // the validated items without opening the menu or activating the window.
+        let _: id = msg_send![menu, accessibilityChildren];
+        let count: NSInteger = msg_send![menu, numberOfItems];
+        let shortcut_mods = NSEventModifierFlags::NSCommandKeyMask | NSEventModifierFlags::NSControlKeyMask
+            | NSEventModifierFlags::NSAlternateKeyMask | NSEventModifierFlags::NSShiftKeyMask;
+        for index in 0..count {
+            let item: id = msg_send![menu, itemAtIndex: index];
+            let enabled: BOOL = msg_send![item, isEnabled];
+            let hidden: BOOL = msg_send![item, isHidden];
+            if enabled == NO || hidden == YES {
+                continue;
+            }
+            let child: id = msg_send![item, submenu];
+            if child != nil {
+                if run_matching_service(child, key, flags) == YES { return YES; }
+                continue;
+            }
+            let mask: NSEventModifierFlags = msg_send![item, keyEquivalentModifierMask];
+            let equivalent: id = msg_send![item, keyEquivalent];
+            if flags & shortcut_mods == mask & shortcut_mods && equivalent.length() != 0 {
+                let order: NSInteger = msg_send![equivalent, caseInsensitiveCompare: key];
+                if order == 0 {
+                    let _: () = msg_send![menu, performActionForItemAtIndex: index];
+                    return YES;
+                }
+            }
+        }
+        NO
+    }
+}
+
 extern "C" fn handle_key_down(this: &Object, _: Sel, native_event: id) {
     handle_key_event(this, native_event, false);
 }
@@ -2686,13 +2732,21 @@ extern "C" fn handle_key_event(this: &Object, native_event: id, key_equivalent: 
             // If that event isn't handled, it will then dispatch a "key down" event. GPUI
             // makes no distinction between these two types of events, so we need to ignore
             // the "key down" event if we've already just processed its "key equivalent" version.
+            let press = unsafe { (native_event.timestamp(), native_event.keyCode()) };
             if key_equivalent {
-                lock.last_key_equivalent = Some(key_down_event.clone());
-            } else if lock.last_key_equivalent.take().as_ref() == Some(&key_down_event) {
+                lock.last_key_equivalent = Some(press);
+            } else if lock.last_key_equivalent.take() == Some(press) {
                 return NO;
             }
 
             drop(lock);
+
+            let mods = key_down_event.keystroke.modifiers;
+            if (key_equivalent || mods.platform || mods.control || mods.alt)
+                && perform_service_shortcut(native_event) == YES
+            {
+                return YES;
+            }
 
             // Alt shortcuts must never enter AppKit's Option/dead-key composition.
             if key_down_event.keystroke.modifiers.alt
