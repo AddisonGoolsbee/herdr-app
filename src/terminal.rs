@@ -825,6 +825,12 @@ impl TerminalView {
         self.send(&bytes);
     }
 
+    pub fn press(&mut self, key: &str) -> Result<(), String> {
+        let bytes = pressed_bytes(&mut self.grid.borrow_mut().vt, key).ok_or_else(|| format!("no key named {key}"))?;
+        self.send(&bytes);
+        Ok(())
+    }
+
     /// Ctrl+V: a remote image, clipboard text on Windows, or the key itself.
     pub fn paste_image(&mut self, cx: &mut Context<Self>) {
         if self.send_image(cx) {
@@ -1660,6 +1666,12 @@ fn paste_image_fallback(vt: &mut vt::Vt, text: Option<&str>) -> Option<Vec<u8>> 
         return Some(vt.paste_bytes(text));
     }
     let keystroke = Keystroke::parse("ctrl-v").ok()?;
+    key_bytes(vt, &KeyDownEvent { keystroke, is_held: false, prefer_character_input: false })
+}
+
+/// A key named like "enter" or "ctrl-c", as a press of it would send it.
+fn pressed_bytes(vt: &mut vt::Vt, key: &str) -> Option<Vec<u8>> {
+    let keystroke = Keystroke::parse(key).ok()?;
     key_bytes(vt, &KeyDownEvent { keystroke, is_held: false, prefer_character_input: false })
 }
 
@@ -4452,7 +4464,7 @@ mod tests {
         assert_eq!(shown_title("\u{2839} \u{2838}"), "\u{2839} \u{2838}");
     }
 
-    use super::key_bytes;
+    use super::{key_bytes, pressed_bytes};
     use crate::vt::Vt;
     use gpui::{KeyDownEvent, Keystroke, Modifiers};
 
@@ -4738,6 +4750,14 @@ mod tests {
             is_held: false,
             prefer_character_input: false,
         }
+    }
+
+    #[test]
+    fn pressed_keys_send_what_the_keyboard_sends() {
+        let mut vt = Vt::new(20, 3);
+        assert_eq!(pressed_bytes(&mut vt, "enter"), Some(b"\r".to_vec()));
+        assert_eq!(pressed_bytes(&mut vt, "ctrl-c"), Some(vec![0x03]));
+        assert_eq!(pressed_bytes(&mut vt, "no-such-key"), None);
     }
 
     #[test]

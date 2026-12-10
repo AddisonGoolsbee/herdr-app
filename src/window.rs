@@ -3673,6 +3673,15 @@ impl AppWindow {
                 }
                 return;
             }
+            "terminal.press" => {
+                let (Some(address), Some(key)) = (Self::owned(a, "terminal"), Self::arg(a, "key")) else {
+                    return self.fail("terminal.press needs terminal and key");
+                };
+                if let Err(error) = self.shown_terminal_view(&address, window, cx).and_then(|view| view.update(cx, |view, _| view.press(key))) {
+                    self.fail(error);
+                }
+                return;
+            }
             "terminal.select_all" => {
                 let view = match Self::owned(a, "terminal") {
                     Some(address) => self.shown_terminal_view(&address, window, cx),
