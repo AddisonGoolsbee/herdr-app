@@ -187,7 +187,7 @@ Pin an agent to the top of the agent lists (pinned true) or unpin it (false). Pi
 
 ## `terminal.kill`
 
-End a terminal and its sub-agents.
+End a terminal and its sub-agents. Spare branches whose first sub-agent has a pane or a herdr.space label. Core still applies parent-lifetime rules.
 
 | Argument | Required |
 |---|---|
@@ -283,6 +283,15 @@ One pane's terminal text back to its window's size.
 |---|---|
 | `pane` | no |
 
+## `pane.rename`
+
+Name a pane (default: the focused one; asks the person when no name; an empty name: unnamed again).
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+| `name` | no |
+
 ## `pane.focus`
 
 Focus a pane (or the pane showing a terminal).
@@ -302,6 +311,25 @@ Flag the focused or specified pane green. With toggle true, clear it if already 
 | `terminal` | no |
 | `toggle` | no |
 
+## `pane.dim`
+
+Dim the focused or specified pane while it waits a long time on someone else. A flagged pane stays flagged. With toggle true, undim it if already dimmed. Clicks and keys leave it dimmed.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+| `terminal` | no |
+| `toggle` | no |
+
+## `pane.undim`
+
+Undim the focused or specified pane.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+| `terminal` | no |
+
 ## `pane.go`
 
 Focus the pane or focusable mod to the "left", "right", "up" or "down".
@@ -312,12 +340,13 @@ Focus the pane or focusable mod to the "left", "right", "up" or "down".
 
 ## `pane.resize`
 
-Move an edge of the focused pane 80 px toward "left", "right", "up" or "down": the edge on that side (grows the pane), or with shrink true or when it can't grow that way, the opposite edge (shrinks it).
+Move the border of a pane (default: the focused one) "left", "right", "up" or "down" by px (default 40), like dragging the divider.
 
 | Argument | Required |
 |---|---|
 | `direction` | yes |
-| `shrink` | no |
+| `pane` | no |
+| `px` | no |
 
 ## `pane.restore`
 
@@ -374,12 +403,13 @@ Select a terminal's whole screen and scrollback (default: the focused one), read
 
 ## `terminal.select`
 
-Start a terminal selection (default: the focused one), replacing the old selection. at defaults to "cursor" or takes {row, col}: zero-based cells, rows from the top of the history including the active screen. mode is "cell" (default), "word" or "line" (like double/triple click). Mods read the inclusive endpoints from focused().selection or terminals(); selection.end is the moving end.
+Start a terminal selection (default: the focused one), replacing the old selection. at defaults to "cursor" or takes {row, col}: zero-based cells, rows from the top of the history including the active screen. mode is "cell" (default), "word" or "line" (like double/triple click). With to: {row, col}, the endpoints are exact and the view follows to. Line mode with to selects whole screen rows. Mods read the inclusive endpoints from focused().selection or terminals(); selection.end is the moving end.
 
 | Argument | Required |
 |---|---|
 | `terminal` | no |
 | `at` | no |
+| `to` | no |
 | `mode` | no |
 
 ## `terminal.adjust_selection`
@@ -414,6 +444,24 @@ Scroll a terminal's view of its history (default: the focused one). Give exactly
 | `lines` | no |
 | `pages` | no |
 | `to` | no |
+| `terminal` | no |
+
+## `terminal.type`
+
+Paste text into a terminal shown in this window, focused or not, without pressing Enter.
+
+| Argument | Required |
+|---|---|
+| `terminal` | yes |
+| `text` | yes |
+
+## `terminal.send_key`
+
+Send one key in keys.json syntax, such as ctrl-b, to a terminal (default: the focused one). It uses the program's current keyboard mode and goes through the same connection as typing. The terminal must have a view.
+
+| Argument | Required |
+|---|---|
+| `keys` | yes |
 | `terminal` | no |
 
 ## `terminal.paste`
@@ -454,6 +502,14 @@ Show the previous agent.
 
 No arguments.
 
+## `agent.select`
+
+Show an agent by position (1 = first), in the same navigation order as `agent.next`.
+
+| Argument | Required |
+|---|---|
+| `index` | yes |
+
 ## `layout.switch`
 
 Show a layout (layouts/<name>.json), or the next one.
@@ -464,7 +520,7 @@ Show a layout (layouts/<name>.json), or the next one.
 
 ## `layout.clone`
 
-Duplicate a layout as <name>-copy (or as), then show it.
+Duplicate and show a layout, using the requested destination or the next available copy name.
 
 | Argument | Required |
 |---|---|
@@ -590,7 +646,7 @@ No arguments.
 
 ## `app.settings`
 
-Open the settings (section: look, alerts, updates).
+Open Settings. Sections are look, machines, alerts, updates, privacy, and keyboard (macOS only).
 
 | Argument | Required |
 |---|---|
@@ -598,7 +654,13 @@ Open the settings (section: look, alerts, updates).
 
 ## `app.check_updates`
 
-Look for a newer Herdr and herdr-core now.
+Look for a newer Herdr and herdr-core now, even when automatic checks are off.
+
+No arguments.
+
+## `app.download_update`
+
+Download an available Herdr update and stage it for restart.
 
 No arguments.
 
@@ -643,6 +705,12 @@ No arguments.
 ## `app.update`
 
 Restart into the update Herdr downloaded (your terminals keep running).
+
+No arguments.
+
+## `app.restart`
+
+Restart Herdr without requiring a downloaded update (your terminals keep running).
 
 No arguments.
 

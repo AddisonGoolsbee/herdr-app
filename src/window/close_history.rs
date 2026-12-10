@@ -93,7 +93,7 @@ impl AppWindow {
             });
         }
         for (machine, ticket, addr) in expired {
-            let targets = self.kill_targets(std::slice::from_ref(&addr));
+            let targets = super::kill_targets(vec![addr.clone()], &self.model, &self.live, |a| super::legacy_terminal_core(a, &self.core.hello, &self.documents));
             let core = self.core.clone();
             cx.spawn(async move |this, cx| {
                 let on = machine.clone();

@@ -1,7 +1,6 @@
-//! Moving one edge of the focused pane from the keyboard.
+//! Minimizing and restoring panes, and keeping minimized ones fixed in px.
 use super::*;
 
-const STEP: f32 = 80.;
 /// Narrower or shorter than this, a pane counts as minimized.
 const MINIMIZED: f32 = 120.;
 /// What `pane.restore` grows a minimized pane to: width, height.
@@ -85,45 +84,7 @@ pub(super) fn set_sizes(children: &mut [Node], ids: &[String], old: &[f32], new:
     }
 }
 
-/// The split boundary on one side of a pane: its nearest ancestor along `axis`
-/// with a sibling there. Returns that container and the boundary's index.
-fn split_edge(root: &Node, pane: &str, axis: Axis, after: bool) -> Option<(String, usize)> {
-    let path = root.path_to(pane)?;
-    path.windows(2).rev().find_map(|w| {
-        let parent = root.find(&w[0])?;
-        if parent.axis() != Some(axis) || !parent.resizable() { return None; }
-        let shown: Vec<&Node> = parent.children().iter().filter(|c| !c.hidden).collect();
-        let i = shown.iter().position(|c| c.id == w[1])?;
-        let k = if after { (i + 1 < shown.len()).then_some(i)? } else { i.checked_sub(1)? };
-        Some((parent.id.clone(), k))
-    })
-}
-
 impl AppWindow {
-    /// Without `shrink` the edge on the `direction` side moves out; with it, or when the
-    /// pane can't grow that way, the opposite edge moves in. Either way the moving edge
-    /// goes toward `direction`.
-    pub(super) fn resize_pane(&mut self, direction: &str, shrink: bool, cx: &mut Context<Self>) -> Result<(), String> {
-        let (axis, sign) = match direction {
-            "left" => (Axis::Row, -1.),
-            "right" => (Axis::Row, 1.),
-            "up" => (Axis::Column, -1.),
-            "down" => (Axis::Column, 1.),
-            other => return Err(format!("pane.resize direction is left, right, up or down, not {other:?}")),
-        };
-        let Some(tab) = self.model.active_tab().filter(|t| t.zoomed.is_none()) else { return Ok(()) };
-        let Some(pane) = tab.focused_pane() else { return Ok(()) };
-        let grow = (!shrink).then(|| split_edge(&tab.root, &pane, axis, sign > 0.)).flatten();
-        let inward = split_edge(&tab.root, &pane, axis, sign < 0.);
-        let mut step = |edge: Option<(String, usize)>| edge.is_some_and(|(container, index)|
-            self.resize_split(&container, index, axis, |_, la| la + sign * STEP));
-        if step(grow) || step(inward) {
-            self.save();
-            self.publish(cx);
-        }
-        Ok(())
-    }
-
     pub(super) fn pane_minimized(&self, pane: &str) -> bool {
         let zoom = settings::zoom();
         self.bounds.borrow().get(pane).is_some_and(|b| f32::from(b.size.width.min(b.size.height)) / zoom < MINIMIZED)
@@ -176,7 +137,7 @@ impl AppWindow {
         let inner = match &n.kind {
             Kind::Block { .. } => frame.map_or(0., |f| {
                 f.header.as_ref().filter(|h| !h.hover()).map_or(0., super::pane_size::header_height)
-                    + super::pane_size::frame_border(f, true).map_or(0., |l| l.width) * 2.
+                    + f.focus.as_ref().or(f.border.as_ref()).map_or(0., |l| l.width) * 2.
             }).max(24.),
             Kind::Stack { header, .. } => header.as_ref().filter(|_| axis == Axis::Column).map_or(0., super::pane_size::header_height)
                 + n.active_child().map_or(0., |c| self.minimized_extent(c, axis, frame)),
@@ -194,7 +155,7 @@ impl AppWindow {
     pub(super) fn minimize_pane(&mut self, pane: &str, cx: &mut Context<Self>) {
         let Some(tab) = self.model.active_tab().filter(|t| t.zoomed.is_none()) else { return };
         let Some(path) = tab.root.path_to(pane) else { return };
-        let frame = self.pane_frame();
+        let frame = self.pane_frame().map(|f| f.style);
         let zoom = settings::zoom();
         let bounds = self.bounds.borrow().clone();
         let extent = |id: &str, axis: Axis| bounds.get(id).map(|b| f32::from(if axis == Axis::Row { b.size.width } else { b.size.height }) / zoom);
@@ -224,35 +185,14 @@ impl AppWindow {
 
 #[cfg(test)]
 mod tests {
-    use super::{minimized_sizes, restored_sizes, set_sizes, split_edge, Level};
+    use super::{minimized_sizes, restored_sizes, set_sizes, Level};
     use crate::layout::Size as Span;
-    use crate::layout::{Axis, Content, Node};
+    use crate::layout::{Content, Node};
     fn pane(id: &str) -> Node {
         Node::block(id, Content::Terminal { terminal: id.into() })
     }
     fn weight(n: &Node) -> f32 {
         match n.size { Some(Span::Weight { weight }) => weight, _ => f32::NAN }
-    }
-    #[test]
-    fn finds_the_nearest_boundary_on_the_requested_side() {
-        let root = Node::container("root", Axis::Column, vec![
-            pane("top"),
-            Node::container("row", Axis::Row, vec![pane("a"), pane("b")]),
-        ]);
-        assert_eq!(split_edge(&root, "a", Axis::Column, false), Some(("root".into(), 0)));
-        assert_eq!(split_edge(&root, "a", Axis::Column, true), None);
-        assert_eq!(split_edge(&root, "a", Axis::Row, true), Some(("row".into(), 0)));
-        assert_eq!(split_edge(&root, "b", Axis::Row, false), Some(("row".into(), 0)));
-        assert_eq!(split_edge(&root, "b", Axis::Row, true), None);
-        assert_eq!(split_edge(&root, "top", Axis::Column, true), Some(("root".into(), 0)));
-    }
-    #[test]
-    fn skips_hidden_siblings_and_fixed_containers() {
-        let mut root = Node::container("root", Axis::Row, vec![pane("a"), pane("gone"), pane("b")]);
-        root.find_mut("gone").unwrap().hidden = true;
-        assert_eq!(split_edge(&root, "b", Axis::Row, false), Some(("root".into(), 0)));
-        root.resizable = Some(false);
-        assert_eq!(split_edge(&root, "b", Axis::Row, false), None);
     }
     fn level(sizes: &[f32], at: usize) -> Level {
         Level { container: "c".into(), ids: (0..sizes.len()).map(|i| i.to_string()).collect(), sizes: sizes.to_vec(), floors: vec![240.; sizes.len()], at }
