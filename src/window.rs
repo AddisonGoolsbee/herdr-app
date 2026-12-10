@@ -831,7 +831,8 @@ impl AppWindow {
             let mut subscribed_generation = u64::MAX;
             let mut event_lines = crate::hc::EventLines::default();
             let mut known_machines = Value::Null;
-            let (mut tick, mut relist) = (0u64, false);
+            let mut next_machine_list = Instant::now();
+            let mut relist = false;
             loop {
                 let Ok((core, generation)) = this.update(cx, |this, _| {
                     (this.core.clone(), this.core_generation)
@@ -852,7 +853,8 @@ impl AppWindow {
                         event_lines = crate::hc::EventLines::new(&snapshot);
                         (channel, events)
                     });
-                    (tick, relist) = (0, true);
+                    next_machine_list = Instant::now();
+                    relist = true;
                     if this.update_in(cx, |this, window, cx| {
                         if generation != this.core_generation { return; }
                         this.documents.entry(String::new()).or_default().connection(true, None, None);
@@ -860,13 +862,15 @@ impl AppWindow {
                         this.sync(window, cx);
                     }).is_err() { break; }
                 }
-                let ask_machines = tick.is_multiple_of(5);
-                tick += 1;
+                let ask_machines = Instant::now() >= next_machine_list;
+                if ask_machines { next_machine_list = Instant::now() + Duration::from_millis(2500); }
                 let relisting = std::mem::take(&mut relist);
+                let mut tick = cx.background_executor().timer(Duration::from_millis(500));
                 let (sub, machines, refresh, listed, lines, machine_names) = cx.background_executor().spawn(async move {
                     // The local stream forwards remote doc events too.
                     let mut sub = subscription;
                     let (mut refresh, mut terminals) = (false, relisting);
+                    if sub.is_none() && !relisting { (&mut tick).await; }
                     if sub.is_none() && let Ok((channel, events, snapshot)) = core.subscribe() {
                         event_lines = crate::hc::EventLines::new(&snapshot);
                         sub = Some((channel, events));
@@ -874,13 +878,22 @@ impl AppWindow {
                     }
                     let mut closed = false;
                     if let Some((channel, events)) = &sub {
-                        while let Ok(event) = events.try_recv() {
+                        loop {
+                            let event = if refresh || relisting {
+                                events.try_recv().ok()
+                            } else {
+                                futures_lite::future::or(
+                                    async { (&mut tick).await; None },
+                                    async { Some(events.recv().await.unwrap_or(crate::hc::Stream::Lost)) },
+                                ).await
+                            };
+                            let Some(event) = event else { break };
                             if let crate::hc::Stream::Data(bytes) = event {
                                 let pushed = event_lines.push(&bytes);
                                 refresh |= pushed.docs;
                                 terminals |= pushed.terminals;
                                 core.credit(*channel, bytes.len());
-                            } else { (refresh, closed) = (true, true); }
+                            } else { (refresh, closed) = (true, true); break; }
                         }
                     }
                     // A stream that ended is subscribed to again, with a fresh snapshot.
@@ -916,7 +929,6 @@ impl AppWindow {
                     this.fit_hidden_tabs(window, cx);
                     this.flush_documents(refresh, window, cx);
                 }).is_err() { break; }
-                cx.background_executor().timer(Duration::from_millis(500)).await;
             }
         }));
         w._tasks.push(cx.spawn_in(window, async move |this, cx| {

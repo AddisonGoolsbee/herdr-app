@@ -23,6 +23,7 @@ gpui-shell = { path = "vendor/gpui-kit/crates/shell" }
 gpui-base = { path = "vendor/gpui-kit/crates/base" }
 anyhow = "1"
 async-channel = "2"
+futures-lite = "2"
 base64 = "0.22"
 image = { version = "0.25", default-features = false, features = ["png", "tiff", "bmp"] }
 png = "0.17"
