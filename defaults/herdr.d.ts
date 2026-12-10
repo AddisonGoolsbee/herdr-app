@@ -138,6 +138,10 @@ export interface SpaceInfo {
   active: boolean;
   /** Most urgent agent status in it (blocked > done > working > idle), or null. */
   status: Status | null;
+  /** One of its panes is flagged (pane.flag). */
+  flagged: boolean;
+  /** Every terminal pane in it is dimmed (pane.dim). */
+  dimmed: boolean;
   tabs: TabInfo[];
 }
 
@@ -224,6 +228,10 @@ export interface PaneInfo {
   zoomed: boolean;
   /** Dragging this pane's top header can rearrange it. False when zoomed or alone. */
   movable: boolean;
+  /** Flagged with pane.flag; terminal panes only. */
+  flagged?: boolean;
+  /** Dimmed with pane.dim; terminal panes only. Never true together with flagged. */
+  dimmed?: boolean;
   /** History scroll for a terminal pane's attached view; null for mod panes / alt-screen. Live. */
   scroll?: PaneScroll | null;
 }

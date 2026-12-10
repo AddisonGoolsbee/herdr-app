@@ -6,6 +6,8 @@ what the person sees. For starting, reading, messaging, waiting on or cleaning
 up agents and programs, read `hc --skill` and use hc.
 Your terminal address is `$HC_TERMINAL_ID`; it is not a pane ID.
 
+When asked to flag a pane, `herdr-app do pane.flag --terminal "$HC_TERMINAL_ID"` tints that pane and its title bar green in every window. Clicking or typing in that pane in any window clears it everywhere. Pass `{"toggle":true}` to `pane.flag` to switch the focused pane’s flag on or off. `pane.dim` shades a pane that waits a long time on someone else and `pane.undim` clears it; a flag always replaces a dim, and clicking or typing in the pane leaves it dimmed.
+
 ## Inspect before acting
 
 ```sh

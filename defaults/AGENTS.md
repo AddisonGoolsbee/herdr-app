@@ -610,7 +610,16 @@ The main ones:
   pane ends with it, keeping its exit code; that shell PATH needs sh, bash, zsh, dash, ksh or
   fish: with other shells (nushell) and on Windows `argv` runs directly), `pane.close {pane?, undo?}`,
   `pane.zoom {pane?}`, `pane.focus {pane | terminal}`, `pane.go {direction}`,
-  `pane.swap {pane?, direction | target}`.
+  `pane.swap {pane?, direction | target}`, `pane.resize {direction, shrink?}`, `pane.restore {pane?}`, `pane.minimize {pane?, toggle?}`,
+  `pane.text_bigger {pane?}`, `pane.text_smaller {pane?}`, `pane.text_reset {pane?}` (one pane's terminal text in this window, on top of the window's zoom),
+  `pane.flag {pane? | terminal?, toggle?}`, `pane.dim {pane? | terminal?, toggle?}`, `pane.undim {pane? | terminal?}`.
+  `pane.flag` tints the pane green and gives its own title bar a stronger shade of the same green. It defaults to the focused pane. Pass `toggle: true` to clear an existing flag on that pane.
+  Clicking a pane, or typing in it (any key without Cmd), clears only its flag. Mods read them as `flagged` on spaces() and panes(). Flags are shared by every window, not
+  the layout, and don't survive a restart.
+  `pane.dim` shades the pane and its title bar dark to show it is waiting a long time on someone else. A pane is
+  dimmed, normal or flagged: flagging a dimmed pane replaces the dim, and dimming a flagged pane does nothing.
+  Clicking or typing in a dimmed pane leaves it dimmed; only `pane.undim` or a flag clears it. Mods read `dimmed` on panes(), and on
+  spaces() when every terminal pane of the space is dimmed. Dims share the flags' scope and lifetime.
   `pane.zoom` also makes the pane its tab's focused one (the tab isn't
   selected); on the zoomed pane it unzooms and focus stays.
   `pane.resize` moves an edge of the focused pane 80 px toward `direction`: the edge

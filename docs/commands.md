@@ -292,6 +292,16 @@ Focus a pane (or the pane showing a terminal).
 | `pane` | no |
 | `terminal` | no |
 
+## `pane.flag`
+
+Flag the focused or specified pane green. With toggle true, clear it if already flagged.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+| `terminal` | no |
+| `toggle` | no |
+
 ## `pane.go`
 
 Focus the pane or focusable mod to the "left", "right", "up" or "down".

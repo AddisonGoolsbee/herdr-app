@@ -7,6 +7,7 @@
 use crate::hc::Core;
 mod floats;
 mod close_history;
+mod pane_flags;
 mod movable;
 mod pane_drag;
 mod pane_resize;
@@ -34,6 +35,14 @@ use std::time::{Duration, Instant, SystemTime};
 
 const HEADER_HEIGHT: f32 = 30.0;
 const HANDLE: f32 = 6.0;
+
+fn pane_flag_tint() -> Div {
+    div().absolute().inset_0().bg(rgba(0x22c55e59))
+}
+
+fn pane_dim_shade() -> Div {
+    div().absolute().inset_0().bg(rgba(0x0000008c))
+}
 
 // The three native buttons plus their trailing breathing room (also used by the tabs mod).
 const TRAFFIC_LIGHT_WIDTH: f32 = 64.0;
@@ -482,6 +491,7 @@ pub struct AppWindow {
     /// Panes showing another terminal for now (pane → address), e.g. a sub-agent
     /// looked at in place of its parent. Not saved; the pane keeps its own.
     swapped: HashMap<String, String>,
+    _flags: Option<Subscription>,
     float_drag: Option<floats::FloatDrag>,
     pane_drag: Option<pane_drag::PaneDrag>,
     pane_bars: RefCell<HashMap<String, f32>>,
@@ -620,6 +630,7 @@ impl AppWindow {
             agent: None,
             agent_focused: None,
             swapped: HashMap::new(),
+            _flags: None,
             float_drag: None,
             pane_drag: None,
             pane_bars: RefCell::default(),
@@ -700,6 +711,7 @@ impl AppWindow {
             place_write: None,
             id,
         };
+        w._flags = Some(pane_flags::observe(cx));
         w._focus_lost = Some(cx.on_focus_lost(window, |this, window, cx| this.restore_focus(window, cx)));
         w._place = Some(cx.observe_window_bounds(window, |this, window, cx| {
             if let Some(t) = this.place.changed(window, cx) {
@@ -2005,7 +2017,11 @@ impl AppWindow {
                 // The branch of the terminal the space shows first.
                 let first = p.active_tab().and_then(|c| c.focused_pane()).and_then(|pane| m.address_of(&pane));
                 let branch = first.and_then(|a| m.folder_info.get(&a)).and_then(|f| f.branch.clone());
-                model::space_json(m, p, i, branch.as_deref(), &home)
+                let mut space = model::space_json(m, p, i, branch.as_deref(), &home);
+                space["flagged"] = json!(p.tabs.iter().any(|c| c.root.panes().iter().any(|n| pane_flags::contains(pane_flags::key(n), cx))));
+                let terminals: Vec<_> = p.tabs.iter().flat_map(|c| c.root.panes()).filter_map(|n| n.terminal()).collect();
+                space["dimmed"] = json!(!terminals.is_empty() && terminals.iter().all(|t| pane_flags::dimmed(t, cx)));
+                space
             })
             .collect();
         // A window's terminal with the keyboard first, then a layout terminal block.
@@ -2034,6 +2050,7 @@ impl AppWindow {
                         "cwd": self.cwds.get(addr), "branch": m.folder_info.get(addr).and_then(|f| f.branch.clone()),
                         "status": m.status(addr), "app": a.and_then(|a| a.app.clone()), "program": self.program(addr),
                         "focused": focused, "zoomed": zoomed, "movable": self.pane_movable(&p.id),
+                        "flagged": pane_flags::contains(addr, cx), "dimmed": pane_flags::dimmed(addr, cx),
                     }));
                     let Some(status) = m.status(addr) else { continue };
                     agents.push(json!({
@@ -3422,6 +3439,27 @@ impl AppWindow {
                 self.agent = self.model.address_of(&p);
                 self.swapped.remove(&p);
             }
+            "pane.flag" | "pane.dim" | "pane.undim" => {
+                let chrome = Self::arg(a, "pane").is_none()
+                    .then(|| Self::arg(a, "terminal"))
+                    .flatten()
+                    .and_then(|t| self.chrome.visible_blocks().into_iter().find(|n| n.terminal() == Some(t)).map(|n| pane_flags::key(n).to_owned()));
+                let pane = chrome.or_else(|| {
+                    Self::owned(a, "pane")
+                        .or_else(|| Self::arg(a, "terminal").and_then(|t| self.model.pane_of(t)))
+                        .or_else(|| (Self::arg(a, "terminal").is_none()).then(|| self.model.focused_pane()).flatten())
+                        .filter(|p| self.model.tab_of(p).is_some())
+                        .map(|p| self.model.address_of(&p).unwrap_or(p))
+                });
+                let Some(key) = pane else { return self.fail("no such pane") };
+                let toggle = a.get("toggle") == Some(&Value::Bool(true));
+                match name {
+                    "pane.flag" => pane_flags::set(&key, !toggle || !pane_flags::contains(&key, cx), cx),
+                    "pane.dim" => pane_flags::dim(&key, !toggle || !pane_flags::dimmed(&key, cx), cx),
+                    _ => pane_flags::dim(&key, false, cx),
+                }
+                return;
+            }
             "pane.go" => {
                 let dir = Self::arg(a, "direction").unwrap_or_default();
                 if !matches!(dir, "left" | "right" | "up" | "down") {
@@ -4586,8 +4624,10 @@ impl AppWindow {
         el = shadow(el, f.shadow.as_deref());
         let body = div().flex_1().min_h_0().flex().child(inner);
         let Some(h) = &f.header else { return el.child(body).into_any_element() };
-        let head = div().flex_none().h(settings::z(pane_size::header_height(h))).w_full().flex()
-            .child(self.render_slot(&format!("{}#frame", n.id), cx));
+        let head = div().relative().flex_none().h(settings::z(pane_size::header_height(h))).w_full().flex()
+            .child(self.render_slot(&format!("{}#frame", n.id), cx))
+            .when(pane_flags::contains(pane_flags::key(n), cx), |head| head.child(pane_flag_tint()))
+            .when(pane_flags::dimmed(pane_flags::key(n), cx), |head| head.child(pane_dim_shade()));
         if h.hover() {
             let head = head.absolute().left_0().right_0().opacity(0.).group_hover(group, |s| s.opacity(1.));
             let head = if h.bottom() { head.bottom_0() } else { head.top_0() };
@@ -4659,7 +4699,20 @@ impl AppWindow {
             }
         };
         let row = frame.and_then(|f| f.header.as_ref()).filter(|h| !h.bottom() && !h.hover()).map(pane_size::header_height);
-        el.children(self.render_floats(n, cx)).children(self.pane_grip(&n.id, row, cx)).into_any_element()
+        let flagged = pane_flags::contains(pane_flags::key(n), cx);
+        let el = el.when(flagged, |el| {
+            let key = pane_flags::key(n).to_owned();
+            let key_down = key.clone();
+            el.capture_any_mouse_down(move |_, _, cx| pane_flags::set(&key, false, cx))
+            .capture_key_down(move |ev: &KeyDownEvent, _, cx| {
+                if !ev.keystroke.modifiers.platform {
+                    pane_flags::set(&key_down, false, cx);
+                }
+            })
+        });
+        let dimmed = pane_flags::dimmed(pane_flags::key(n), cx);
+        let flag = flagged.then(pane_flag_tint).or_else(|| dimmed.then(pane_dim_shade));
+        el.children(self.render_floats(n, cx)).children(self.pane_bar(&n.id, row)).children(flag).into_any_element()
     }
 
     fn render_block(&self, n: &Node, content: &Content, focused: &HashSet<String>, cx: &mut Context<Self>) -> AnyElement {
@@ -5547,7 +5600,9 @@ impl Render for AppWindow {
                     }
                 }
             }))
-            .capture_any_mouse_down(cx.listener(|this, ev: &MouseDownEvent, _, _| this.pointer = ev.position))
+            .capture_any_mouse_down(cx.listener(|this, ev: &MouseDownEvent, _, _| {
+                this.pointer = ev.position;
+            }))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
                 this.drag_window(ev, window);
                 if this.drag.is_none() {
@@ -7345,6 +7400,105 @@ export default class Probe extends View {
         assert!(first.update(a, |this, _| this.model.pane_of("t1").is_none()));
         b.simulate_keystrokes("cmd-shift-t");
         assert_eq!(first.update(a, |this, _| this.model.focused_pane()).as_deref(), Some("pane-one"));
+    }
+
+    #[test]
+    fn shortcut_toggles_only_the_focused_pane_flag() {
+        in_own_process("pane_flag_key");
+    }
+
+    #[gpui::test]
+    fn pane_flag_key(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("pane_flag_key") { return; }
+        let (view, cx) = open_window(cx, "unused", "", json!({
+            "id": "context", "type": "block", "content": { "tab": "active" }
+        }));
+        let mut tab = super::Tab::new("remote/tab", "", "remote/a", "remote/t1");
+        tab.root.split("remote/a", super::Axis::Row, crate::model::pane("remote/b", "remote/t2"), "remote/row".into());
+        tab.focus("remote/b");
+        view.update_in(cx, |this, window, cx| {
+            this.model.add_space("remote/space", "", "/", tab);
+            this.sync(window, cx);
+            let bindings = crate::keys::parse(r#"{"global":{"cmd-shift-f":{"command":"pane.flag","args":{"toggle":true}}},"terminal":{"cmd-f":"terminal.search"}}"#).unwrap();
+            crate::keys::install(bindings, cx);
+            for _ in 0..2 {
+                this.run("pane.flag", json!({"terminal": "remote/t1"}), window, cx);
+            }
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        for expected in [true, false] {
+            cx.simulate_keystrokes("cmd-shift-f");
+            cx.update(|_, cx| {
+                assert!(super::pane_flags::contains("remote/t1", cx));
+                assert_eq!(super::pane_flags::contains("remote/t2", cx), expected);
+            });
+        }
+    }
+
+    #[test]
+    fn pane_flags_are_shared_by_every_window() {
+        in_own_process("pane_flag_windows");
+    }
+
+    #[gpui::test]
+    fn pane_flag_windows(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("pane_flag_windows") { return; }
+        let mut app = cx.clone();
+        let (first, a) = open_window(cx, "unused", "", json!({"id":"context","type":"block","content":{"tab":"active"}}));
+        let home = crate::mods::app_dir();
+        let (second, b) = app.add_window_view(|window, cx| super::AppWindow::with_file_events(crate::hc::offline(), "2".into(), Some(crate::files::FileEvents::for_test(home)), window, cx));
+        for (view, cx) in [(&first, &mut *a), (&second, &mut *b)] {
+            view.update_in(cx, |this, window, cx| {
+                this.model.add_space("space", "space", "/", super::Tab::new("tab", "", "pane", "t1"));
+                this.sync(window, cx);
+            });
+        }
+        first.update_in(a, |this, window, cx| this.run("pane.flag", json!({"terminal": "t1"}), window, cx));
+        b.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(second.update(b, |_, cx| super::pane_flags::contains("t1", cx)));
+        assert_eq!(second.update(b, |this, _| this.host.spaces()[0]["flagged"].clone()), json!(true));
+        b.simulate_click(gpui::point(px(200.), px(200.)), gpui::Modifiers::none());
+        assert!(!first.update(a, |_, cx| super::pane_flags::contains("t1", cx)));
+        assert_eq!(first.update(a, |this, _| this.host.spaces()[0]["flagged"].clone()), json!(false));
+    }
+
+    #[test]
+    fn pane_dim_yields_to_flag() {
+        in_own_process("pane_dim_flag");
+    }
+
+    #[gpui::test]
+    fn pane_dim_flag(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("pane_dim_flag") { return; }
+        let (view, cx) = open_window(cx, "unused", "", json!({"id":"context","type":"block","content":{"tab":"active"}}));
+        view.update_in(cx, |this, window, cx| {
+            this.model.add_space("space", "space", "/", super::Tab::new("tab", "", "pane", "t1"));
+            this.sync(window, cx);
+            this.run("pane.dim", json!({"terminal": "t1"}), window, cx);
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(view.update(cx, |_, cx| super::pane_flags::dimmed("t1", cx)));
+        assert_eq!(view.update(cx, |this, _| this.host.spaces()[0]["dimmed"].clone()), json!(true));
+        cx.simulate_click(gpui::point(px(200.), px(200.)), gpui::Modifiers::none());
+        assert!(view.update(cx, |_, cx| super::pane_flags::dimmed("t1", cx)));
+        view.update_in(cx, |this, window, cx| this.run("pane.flag", json!({"terminal": "t1"}), window, cx));
+        assert!(view.update(cx, |_, cx| super::pane_flags::contains("t1", cx) && !super::pane_flags::dimmed("t1", cx)));
+        view.update_in(cx, |this, window, cx| this.run("pane.dim", json!({"terminal": "t1"}), window, cx));
+        assert!(view.update(cx, |_, cx| super::pane_flags::contains("t1", cx) && !super::pane_flags::dimmed("t1", cx)));
+        view.update_in(cx, |this, window, cx| {
+            this.run("pane.flag", json!({"terminal": "t1", "toggle": true}), window, cx);
+            this.run("pane.dim", json!({"terminal": "t1"}), window, cx);
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_keystrokes("a");
+        cx.simulate_click(gpui::point(px(200.), px(200.)), gpui::Modifiers::none());
+        assert!(view.update(cx, |_, cx| super::pane_flags::dimmed("t1", cx)));
+        view.update_in(cx, |this, window, cx| this.run("pane.undim", json!({"terminal": "t1"}), window, cx));
+        assert!(!view.update(cx, |_, cx| super::pane_flags::dimmed("t1", cx)));
+        assert_eq!(view.update(cx, |this, _| this.host.spaces()[0]["dimmed"].clone()), json!(false));
     }
 
     #[test]

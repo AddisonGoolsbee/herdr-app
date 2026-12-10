@@ -688,6 +688,10 @@ impl Host {
     pub fn publish_machines(&self, v: Value) -> bool {
         self.publish("machines", |s| (std::mem::replace(&mut s.machines, v.clone()), v))
     }
+    #[cfg(test)]
+    pub fn spaces(&self) -> Value {
+        self.snapshot.borrow().spaces.clone()
+    }
     pub fn publish_spaces(&self, v: Value) -> bool {
         self.publish("spaces", |s| (std::mem::replace(&mut s.spaces, v.clone()), v))
     }
