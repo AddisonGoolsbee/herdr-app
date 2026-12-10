@@ -222,7 +222,7 @@ export interface PaneInfo {
   program: Program;
   focused: boolean;
   zoomed: boolean;
-  /** The app's top-center grip can rearrange this pane. False when zoomed or alone. */
+  /** Dragging this pane's top header can rearrange it. False when zoomed or alone. */
   movable: boolean;
   /** History scroll for a terminal pane's attached view; null for mod panes / alt-screen. Live. */
   scroll?: PaneScroll | null;
