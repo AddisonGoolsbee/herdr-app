@@ -644,15 +644,7 @@ impl AppWindow {
         }));
         let closing = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
-            // macOS: the red button on the last window hides the app instead, so
-            // alerts keep ringing; the Dock icon or a new launch brings it back,
-            // Cmd+Q quits.
-            if cfg!(target_os = "macos") && !crate::windows::others_open(window, cx) {
-                cx.hide();
-                return false;
-            }
-            let _ = closing.update(cx, |this, cx| this.close(window, cx));
-            true
+            closing.update(cx, |this, cx| this.should_close(window, cx)).unwrap_or(true)
         });
         settings::install_themes();
         crate::programs::install_icons();
@@ -1477,17 +1469,22 @@ impl AppWindow {
         &self.id
     }
 
-    /// The window closes (not the app quitting): what it was doing finishes,
-    /// and a numbered window is forgotten.
-    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        // Keep the last Mac window available to ring alerts and reopen from the Dock.
+        if cfg!(target_os = "macos") && !crate::windows::others_open(window, cx) {
+            cx.hide();
+            return false;
+        }
+        self.host.stop_requests();
         self.drain_documents(window, cx);
         self.close_mods_now(std::time::Instant::now() + Duration::from_millis(250), window, cx);
         if self.id == crate::windows::MAIN {
             self.save_place(window, cx);
         } else {
             self.place_write = None;
-            crate::windows::forget(&self.id);
         }
+        crate::windows::forget(&self.id);
+        true
     }
 
     /// Opens a copy of this window (`windows::copy`).
@@ -4114,6 +4111,7 @@ impl AppWindow {
                 "focused_pane": self.focused_pane,
                 "layout": self.layout_name,
                 "window": self.id,
+                "pid": std::process::id(),
                 "windows": crate::windows::ids(&self.id, cx),
                 "agent": self.shown_agent(),
                 "floats": self.float_status(),
@@ -7488,6 +7486,7 @@ export default class Probe extends View {
         // Numbers: the lowest that no open window and no kept folder has.
         assert_eq!(new(cx), json!({ "window": "3" }));
         assert!(second.simulate_close(), "with another window open, a window closes");
+        assert!(!crate::mods::request_to("2", crate::mods::Request::Refresh));
         second.update(|window, _| window.remove_window());
         cx.run_until_parked();
         assert!(!two.exists(), "a window closed for good is forgotten");
@@ -7508,16 +7507,25 @@ export default class Probe extends View {
         assert!(cx.simulate_close());
         cx.update(|window, _| window.remove_window());
         assert!(home.join("view.json").exists() && home.join("window.json").exists());
+        assert_eq!(crate::windows::to_restore(), ["2", "3", "5"]);
         for id in ["2", "3"] {
             let mut other = find(id).unwrap();
-            assert!(other.simulate_close());
-            other.update(|window, _| window.remove_window());
+            if cfg!(target_os = "macos") {
+                other.update(|window, cx| window.draw(cx).clear(cx));
+                other.simulate_keystrokes("cmd-shift-w");
+            } else {
+                assert!(other.simulate_close());
+                other.update(|window, _| window.remove_window());
+            }
+            cx.run_until_parked();
+            assert!(find(id).is_none());
         }
         // The last window: macOS hides the app (which the test platform can't),
         // elsewhere the app quits and a numbered window is forgotten.
         if !cfg!(target_os = "macos") {
             assert!(find("5").unwrap().simulate_close());
             assert!(!home.join("windows/5").exists());
+            assert_eq!(crate::windows::to_restore(), ["main"]);
         }
         assert_eq!(crate::windows::kept(), if cfg!(target_os = "macos") { vec!["5"] } else { vec![] });
     }

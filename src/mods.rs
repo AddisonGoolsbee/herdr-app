@@ -642,6 +642,10 @@ impl Host {
         let _ = self.requests.try_send(r);
     }
 
+    pub fn stop_requests(&self) {
+        self.requests.close();
+    }
+
     /// This window came to the front: `request` now asks it.
     pub fn front(&self) {
         let mut windows = windows();

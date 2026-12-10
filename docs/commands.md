@@ -599,7 +599,7 @@ No arguments.
 
 ## `window.close`
 
-Close the window (closing the last one quits on Linux and Windows).
+Close this window and keep its spaces and terminals. Closing the last window hides Herdr on macOS and quits on Linux and Windows.
 
 No arguments.
 

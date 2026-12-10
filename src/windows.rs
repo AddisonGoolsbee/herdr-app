@@ -16,12 +16,22 @@ pub fn dir(id: &str) -> PathBuf {
     if id == MAIN { home } else { home.join("windows").join(id) }
 }
 
-/// Opens the main window, then every numbered one the last run left open.
 pub fn restore(core: std::sync::Arc<crate::hc::Core>, cx: &mut App) {
-    open(core.clone(), MAIN, cx);
-    for id in kept() {
+    for id in to_restore() {
         open(core.clone(), &id, cx);
     }
+}
+
+fn main_closed() -> PathBuf {
+    dir(MAIN).join("windows/main.closed")
+}
+
+pub(super) fn to_restore() -> Vec<String> {
+    let mut ids = kept();
+    if ids.is_empty() || !main_closed().exists() {
+        ids.insert(0, MAIN.into());
+    }
+    ids
 }
 
 /// The numbered windows that have a folder, lowest first: the ones open at
@@ -72,13 +82,20 @@ pub fn copy(from: &str, cx: &App) -> String {
 
 /// A numbered window closed for good: its folder goes.
 pub fn forget(id: &str) {
-    if id != MAIN {
+    if id == MAIN {
+        if !kept().is_empty() {
+            let _ = std::fs::write(main_closed(), []);
+        }
+    } else {
         let _ = std::fs::remove_dir_all(dir(id));
     }
 }
 
 /// Opens the window `id`, on a connected core.
 pub fn open(core: std::sync::Arc<crate::hc::Core>, id: &str, cx: &mut App) {
+    if id == MAIN {
+        let _ = std::fs::remove_file(main_closed());
+    }
     let (window_bounds, display_id) = crate::place::Kept::load(id).initial(cx);
     let options = WindowOptions {
         window_bounds: Some(window_bounds),

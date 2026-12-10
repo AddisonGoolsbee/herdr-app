@@ -209,10 +209,7 @@ impl AppWindow {
     pub(super) fn window_command(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         match name {
             "window.new" => self.new_window(window, cx),
-            "window.close" => {
-                self.close(window, cx);
-                window.remove_window();
-            }
+            "window.close" if self.should_close(window, cx) => window.remove_window(),
             "window.minimize" => window.minimize_window(),
             #[cfg(windows)]
             "window.maximize" => win::toggle_maximize(window),

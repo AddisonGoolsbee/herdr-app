@@ -175,7 +175,7 @@ the highlighted line shows where it will land.
   pane, zoom, settled tabs, other clicks on its layouts and mods' windows. The first is `main`, the others
   `2`, `3`, ... (the lowest free number); each keeps its files in
   `windows/<id>/`. Closing a window while another is open forgets it and its
-  folder; quitting keeps them all, and the next start opens them again.
+  folder (the main window keeps its files). On macOS, Cmd+Shift+W closes the active window without closing any spaces, tabs or terminals. Closing the last window hides Herdr until it is opened from the Dock. Quitting restores only the windows left open. The `pid` in `status` identifies the app process that owns them.
   Every window runs its own copy of each mod (`window().id` says which), so
   guard side effects that must happen once. Agent alerts ring in the front window only.
 

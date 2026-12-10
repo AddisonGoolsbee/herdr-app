@@ -97,6 +97,7 @@ pub(crate) fn menus(layouts: &[String], shown: Option<&str>) -> Vec<Menu> {
             command("Close Pane", "pane.close"),
             command("Close Tab", "tab.close"),
             command("Close Space", "space.close"),
+            command("Close Window", "window.close"),
         ]),
         Menu::new("Edit").items([
             MenuItem::os_action("Copy", ShellAction::new("terminal.copy"), OsAction::Copy),
@@ -194,6 +195,7 @@ mod tests {
         assert_eq!(key("Toggle Sidebar").as_deref(), Some("cmd-b"));
         assert_eq!(key("Minimize").as_deref(), Some("cmd-m"));
         assert_eq!(key("New Window").as_deref(), Some("cmd-shift-n"));
+        assert_eq!(key("Close Window").as_deref(), Some("cmd-shift-w"));
     }
 
     #[test]
