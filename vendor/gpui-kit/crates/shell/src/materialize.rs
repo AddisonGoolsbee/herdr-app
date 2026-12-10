@@ -1458,8 +1458,7 @@ fn materialize_component(
             if let Some(ms) = behavior.spin {
                 let turn = (loop_clock_ms() % ms) / ms;
                 image = image.with_transformation(gpui::Transformation::rotate(gpui::radians((turn * std::f64::consts::TAU) as f32)));
-                // ~10 fps: a small spinner looks the same, and each step redraws its whole view.
-                wake_view_after(Duration::from_millis(100), window, cx);
+                wake_view_after(until_background_tick(), window, cx);
             }
             image.into_any_element()
         }
@@ -2804,6 +2803,17 @@ fn loop_clock_ms() -> f64 {
     EPOCH.get_or_init(std::time::Instant::now).elapsed().as_secs_f64() * 1000.0
 }
 
+/// HERDR: how often background motion (spinners, output in panes nobody is
+/// watching) is drawn. Each step redraws its whole window.
+pub const BACKGROUND_TICK_MS: f64 = 250.0;
+
+/// HERDR: the time to the next background tick. Every caller shares one clock,
+/// so spinners and background output in every window step in the same frames.
+pub fn until_background_tick() -> Duration {
+    let into = loop_clock_ms() % BACKGROUND_TICK_MS;
+    Duration::from_secs_f64((BACKGROUND_TICK_MS - into).max(1.0) / 1000.0)
+}
+
 thread_local! {
     static LOOP_WAKES: RefCell<std::collections::HashMap<gpui::EntityId, std::time::Instant>> =
         RefCell::new(std::collections::HashMap::new());
@@ -2939,7 +2949,7 @@ pub(crate) fn spin_layer(view: gpui::EntityId) -> AnyElement {
                     let _ = window.paint_svg(s.bounds, s.path, None, matrix, s.color, cx);
                 });
             }
-            wake_view_after(Duration::from_millis(100), window, cx);
+            wake_view_after(until_background_tick(), window, cx);
         },
     )
     .absolute()

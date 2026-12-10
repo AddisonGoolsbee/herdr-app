@@ -174,6 +174,8 @@ pub struct TerminalView {
     grid: Rc<RefCell<Grid>>,
     focus: FocusHandle,
     was_focused: bool,
+    /// Focused in the active window when last drawn: its output keeps the fast clock.
+    watched: bool,
     /// Its window's frames, and the one this terminal was last put on screen in.
     frames: FrameClock,
     shown_in: Cell<u64>,
@@ -202,6 +204,8 @@ pub struct TerminalView {
 thread_local! {
     /// Terminals with output waiting for the next tick of the output clock.
     static OUTPUT_CLOCK: RefCell<Vec<WeakEntity<TerminalView>>> = const { RefCell::new(Vec::new()) };
+    /// Terminals nobody is watching, waiting for the background tick.
+    static BACKGROUND_CLOCK: RefCell<Vec<WeakEntity<TerminalView>>> = const { RefCell::new(Vec::new()) };
 }
 
 /// A window's frame number, counted where the window renders.
@@ -215,7 +219,12 @@ impl FrameClock {
 }
 
 pub fn flush_output_clock(cx: &mut gpui::App) {
-    for view in OUTPUT_CLOCK.with(|c| std::mem::take(&mut *c.borrow_mut())) {
+    flush_clock(&OUTPUT_CLOCK, cx);
+    flush_clock(&BACKGROUND_CLOCK, cx);
+}
+
+fn flush_clock(clock: &'static std::thread::LocalKey<RefCell<Vec<WeakEntity<TerminalView>>>>, cx: &mut gpui::App) {
+    for view in clock.with(|c| std::mem::take(&mut *c.borrow_mut())) {
         let _ = view.update(cx, |_, cx| cx.notify());
     }
 }
@@ -357,6 +366,7 @@ impl TerminalView {
             })),
             focus: cx.focus_handle(),
             was_focused: false,
+            watched: false,
             frames,
             shown_in: Cell::new(0),
             typed_at: Cell::new(None),
@@ -652,14 +662,17 @@ impl TerminalView {
     }
 
     /// Output is drawn on a shared clock (~30 a second), so panes printing
-    /// out of step share window frames; right after typing, at once.
+    /// out of step share window frames; right after typing, at once. Panes
+    /// nobody is watching wait for the background tick (4 a second), which
+    /// spinners share.
     fn redraw_soon(&self, cx: &mut Context<Self>) {
         if self.typed_at.get().is_some_and(|t| t.elapsed() < Duration::from_millis(200)) {
             cx.notify();
             return;
         }
+        let clock = if self.watched { &OUTPUT_CLOCK } else { &BACKGROUND_CLOCK };
         let me = cx.entity().downgrade();
-        let start = OUTPUT_CLOCK.with(|c| {
+        let start = clock.with(|c| {
             let mut c = c.borrow_mut();
             if !c.iter().any(|w| w.entity_id() == me.entity_id()) {
                 c.push(me);
@@ -667,9 +680,10 @@ impl TerminalView {
             c.len() == 1
         });
         if start {
-            cx.spawn(async |_, cx| {
-                cx.background_executor().timer(Duration::from_millis(33)).await;
-                cx.update(flush_output_clock);
+            let delay = if self.watched { Duration::from_millis(33) } else { gpui_shell::until_background_tick() };
+            cx.spawn(async move |_, cx| {
+                cx.background_executor().timer(delay).await;
+                cx.update(|cx| flush_clock(clock, cx));
             })
             .detach();
         }
@@ -685,6 +699,7 @@ impl TerminalView {
 
     /// A hidden pane cannot render its focus loss.
     pub fn blur(&mut self) {
+        self.watched = false;
         if self.was_focused {
             self.was_focused = false;
             let g = self.grid.borrow();
@@ -2506,6 +2521,7 @@ impl TerminalView {
         // only installing the terminal's IME handler when its own focus handle
         // owns keyboard input.
         let focused = terminal_focused || search_focused;
+        self.watched = focused && window.is_window_active();
         if focused != self.was_focused {
             self.was_focused = focused;
             let g = self.grid.borrow();

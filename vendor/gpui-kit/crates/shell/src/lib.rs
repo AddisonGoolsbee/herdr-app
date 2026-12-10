@@ -136,6 +136,7 @@ pub use scope::{ScopePhase, with_current_app};
 pub use snapshot::RenderSnapshot;
 pub use view::ScriptView;
 pub use watch::Watcher;
+pub use materialize::until_background_tick;
 
 use std::path::PathBuf;
 
