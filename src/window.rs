@@ -4188,8 +4188,9 @@ impl AppWindow {
                     Some(address) => self.shown_terminal_view(address, window, cx),
                     None => self.focused_terminal(window, cx).map(|t| t.view.clone()).ok_or_else(|| "no focused terminal to send a key to".into()),
                 };
-                if let Err(error) = view.and_then(|view| view.update(cx, |view, cx| view.send_key(keys, cx))) {
-                    self.fail(error);
+                match view.and_then(|view| view.update(cx, |view, cx| view.send_key(keys, cx).map(|()| view.address.clone()))) {
+                    Ok(address) => pane_flags::set(&address, false, cx),
+                    Err(error) => self.fail(error),
                 }
                 return;
             }
@@ -4213,8 +4214,12 @@ impl AppWindow {
                 let (Some(address), Some(text)) = (Self::owned(a, "terminal"), Self::arg(a, "text")) else {
                     return self.fail("terminal.type needs terminal and text");
                 };
+                // Dictation types for the person, so like their own key press it clears the pane's flag.
                 match self.shown_terminal_view(&address, window, cx) {
-                    Ok(view) => view.update(cx, |view, _| view.type_text(text)),
+                    Ok(view) => {
+                        view.update(cx, |view, _| view.type_text(text));
+                        pane_flags::set(&address, false, cx);
+                    }
                     Err(error) => self.fail(error),
                 }
                 return;
@@ -9854,6 +9859,16 @@ export default class Probe extends View {
         b.simulate_click(gpui::point(px(200.), px(200.)), gpui::Modifiers::none());
         assert!(!first.update(a, |_, cx| super::pane_flags::contains("t1", cx)));
         assert_eq!(first.update(a, |this, _| this.host.spaces()[0]["flagged"].clone()), json!(false));
+
+        second.update_in(b, |this, window, cx| {
+            this.live.insert("t1".into(), json!({"state": "live"}));
+            this.sync(window, cx);
+        });
+        b.update(|window, cx| window.draw(cx).clear(cx));
+        first.update_in(a, |this, window, cx| this.run("pane.flag", json!({"terminal": "t1"}), window, cx));
+        let result = second.update_in(b, |this, window, cx| this.run_as("terminal.type", json!({"terminal": "t1", "text": "hi"}), false, window, cx));
+        assert!(result.get("error").is_none(), "terminal.type: {result}");
+        assert!(!first.update(a, |_, cx| super::pane_flags::contains("t1", cx)), "terminal.type clears the flag");
     }
 
     #[test]
