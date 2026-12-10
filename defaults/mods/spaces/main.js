@@ -75,6 +75,7 @@ export default class Spaces extends View {
     // Spaces made while this runs wait (at most a moment) for their git, so a
     // worktree appears under its repo instead of jumping there.
     this.shown = new Set(spaces().map((s) => s.id));
+    this.loaded = new Set(); // machines whose first layout was read: spaces it brought were there before
     this.born = {};
     this.pressed = null;
     this.over = null;
@@ -93,7 +94,16 @@ export default class Spaces extends View {
     cx.timer.every(250, (cx) => this.checkNew(cx));
   }
 
+  adopt() {
+    for (const m of machines()) {
+      if (m.layout !== "ready" || this.loaded.has(m.name)) continue;
+      this.loaded.add(m.name);
+      for (const s of spaces()) if ((s.machine ?? null) === m.name) this.shown.add(s.id);
+    }
+  }
+
   checkNew(cx) {
+    this.adopt();
     const now = Date.now();
     const sp = spaces();
     for (const s of sp) if (!this.shown.has(s.id)) this.born[s.id] ??= now;
@@ -297,6 +307,7 @@ export default class Spaces extends View {
 
   // Spaces in order, each worktree space moved under its main checkout's.
   ordered() {
+    this.adopt();
     const sp = spaces(), ps = panes();
     const ready = (w) => this.shown.has(w.id) || where(w, ps) in this.git || Date.now() - (this.born[w.id] ??= Date.now()) > 1500;
     for (const w of sp) if (!this.shown.has(w.id) && ready(w)) this.shown.add(w.id);
@@ -335,7 +346,7 @@ export default class Spaces extends View {
     return out.filter(r => this.shown.has(r.w.id));
   }
 
-  // The rows, under a header per machine once one isn't this computer.
+  // The rows, under a header per machine once one isn't this computer, machines in the order they were added.
   grouped(t, collapsed) {
     const rows = this.ordered();
     const draw = (r) => (collapsed ? this.compact(r, t) : this.row(r, t));
@@ -343,7 +354,7 @@ export default class Spaces extends View {
     // children, and machine headers, login notes and loading rows count too.
     this.activeAt = -1;
     let before = 0;
-    const remote = [...new Set([...rows.map(r => r.w.machine).filter(Boolean), ...this.machines.map(m => m.name), ...Object.keys(this.reconnecting)])].sort();
+    const remote = [...new Set([...this.machines.map(m => m.name), ...[...rows.map(r => r.w.machine).filter(Boolean), ...Object.keys(this.reconnecting)].sort()])];
     const loading = m => {
       const layout = machines().find(k => k.name === m)?.layout;
       return layout === "loading" || (!layout && this.machines.some(k => k.name === m && k.state === "connected"))
