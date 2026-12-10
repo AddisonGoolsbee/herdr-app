@@ -609,6 +609,36 @@ impl AppWindow {
         Self::with_file_events(core, id, file_events, window, cx)
     }
 
+    /// Opened hidden for a handoff (`crate::handoff`). A hidden window gets
+    /// no frames, so it draws its tab itself: once to lay out the panes (the
+    /// terminals attach at that size) and again once they and every machine's
+    /// layout are in. The handoff displays it behind the running app.
+    pub fn show_when_ready(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self._tasks.push(cx.spawn_in(window, async move |this, cx| {
+            let mut laid_out = false;
+            loop {
+                cx.background_executor().timer(Duration::from_millis(10)).await;
+                let Ok(settled) = this.update(cx, |this, cx| {
+                    let tab = this.model.active_tab().filter(|_| this.listed_once)?;
+                    Some(this.documents.values().all(|s| s.layout() != "loading")
+                        && tab.root.terminals().iter().all(|n| this.terms.get(&n.id).is_some_and(|t| t.view.read(cx).attach_settled())))
+                }) else { return };
+                let Some(settled) = settled else { continue };
+                if (!laid_out || settled) && cx.update(|window, cx| window.draw_and_present(cx)).is_err() {
+                    return;
+                }
+                if std::mem::replace(&mut laid_out, true) && settled {
+                    break;
+                }
+            }
+            let _ = cx.update(|window, cx| {
+                #[cfg(target_os = "macos")]
+                crate::handoff::present(window);
+                cx.defer(crate::handoff::shown);
+            });
+        }));
+    }
+
     fn with_file_events(core: Arc<Core>, id: String, file_events: Option<crate::files::FileEvents>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let runtime = ShellRuntime::new_isolated().map_err(|e| tracing::error!("script runtime failed, mods are off: {e:#}")).ok();
         if let (Some(runtime), Some(events)) = (&runtime, &file_events) {

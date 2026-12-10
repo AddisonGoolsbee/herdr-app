@@ -3543,6 +3543,14 @@ impl Window {
         self.invalidator.replace_views(views);
     }
 
+    /// HERDR: draws and presents a frame now. A window opened hidden gets no
+    /// frame requests until it is shown; this readies it before that.
+    pub fn draw_and_present(&mut self, cx: &mut App) {
+        let clear = self.draw(cx);
+        self.present();
+        clear.clear(cx);
+    }
+
     #[profiling::function]
     fn present(&mut self) {
         #[cfg(feature = "profiler")]

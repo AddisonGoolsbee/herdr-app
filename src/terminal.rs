@@ -377,6 +377,11 @@ impl TerminalView {
         view
     }
 
+    /// Attached, or never will be on this connection.
+    pub fn attach_settled(&self) -> bool {
+        self.grid.borrow().channel.is_some() || self.ended.is_some() || self.lost
+    }
+
     /// Attaches to the same terminal on a (new) core connection.
     pub fn reattach(&mut self, core: Arc<Core>, cx: &mut Context<Self>) {
         if matches!(self.ended.as_deref(), Some("exited" | "killed" | "finished")) {

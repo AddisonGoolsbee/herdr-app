@@ -16,10 +16,11 @@ fn socket() -> PathBuf {
     mods::app_dir().join("herdr-app.sock")
 }
 
-/// Serves the socket for this window. A live socket means another window owns this home.
+/// Serves the socket for this window. A live socket means another window owns
+/// this home, unless this Herdr is taking over from it.
 pub fn listen() {
     let path = socket();
-    if UnixStream::connect(&path).is_ok() {
+    if !crate::handoff::active() && UnixStream::connect(&path).is_ok() {
         tracing::warn!("another Herdr is serving {}; `herdr-app do` goes there", path.display());
         return;
     }

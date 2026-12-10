@@ -98,6 +98,7 @@ pub fn open(core: std::sync::Arc<crate::hc::Core>, id: &str, cx: &mut App) {
         let _ = std::fs::remove_file(main_closed());
     }
     let (window_bounds, display_id) = crate::place::Kept::load(id).initial(cx);
+    let hidden = crate::handoff::active();
     let options = WindowOptions {
         window_bounds: Some(window_bounds),
         display_id,
@@ -116,10 +117,21 @@ pub fn open(core: std::sync::Arc<crate::hc::Core>, id: &str, cx: &mut App) {
         window_decorations: Some(WindowDecorations::Client),
         // Herdr Dev and other side-by-side builds get their own dock icon.
         app_id: Some(std::env::var("HERDR_APP_ID").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "herdr-app".into())),
+        show: !hidden,
+        focus: !hidden,
         ..Default::default()
     };
     let id = id.to_owned();
-    cx.open_window(options, |window, cx| cx.new(|cx| crate::window::AppWindow::new(core, id, window, cx)))
-        .expect("cannot open the Herdr window");
-    cx.activate(true);
+    cx.open_window(options, |window, cx| cx.new(|cx| {
+        let mut w = crate::window::AppWindow::new(core, id, window, cx);
+        if hidden {
+            crate::handoff::expect_window();
+            w.show_when_ready(window, cx);
+        }
+        w
+    }))
+    .expect("cannot open the Herdr window");
+    if !hidden {
+        cx.activate(true);
+    }
 }

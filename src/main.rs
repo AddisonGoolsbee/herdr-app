@@ -7,6 +7,7 @@ mod commands;
 mod control;
 mod core_bin;
 mod files;
+mod handoff;
 mod hc;
 mod keys;
 mod layout;
@@ -104,10 +105,11 @@ fn main() {
     if matches!(args.get(1).map(String::as_str), Some("do" | "status" | "ls" | "commands" | "feedback" | "shot" | "--window")) {
         std::process::exit(control::client(&args[1..]));
     }
+    handoff::take();
     // Anything else from a shell answers in the shell; only a bare launch opens the window.
     match args.get(1).map(String::as_str) {
         // Already open on this home: that window comes to the front.
-        None if control::raise_running() => return,
+        None if !handoff::active() && control::raise_running() => return,
         None => {}
         Some("-h" | "--help" | "help") => return print!("{HELP}"),
         Some("--skill") => return print!("{}", include_str!("SKILL.md")),
