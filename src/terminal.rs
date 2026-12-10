@@ -64,6 +64,7 @@ pub fn hsla(c: Rgb) -> Hsla {
 enum LinkTarget {
     External(links::Target),
     Terminal(String),
+    FileOpener(Vec<String>),
 }
 
 pub enum TerminalEvent {
@@ -164,6 +165,7 @@ pub struct TerminalView {
     selection_scroll: Option<Task<()>>,
     /// The terminal's folder, for links to relative paths.
     pub cwd: Option<PathBuf>,
+    file_opener: Option<PathBuf>,
     /// The link under the pointer while the link modifier is held.
     link: Option<LinkTarget>,
     /// Right-clicks go to the program when it takes the mouse (Shift: the menu).
@@ -326,6 +328,7 @@ impl TerminalView {
             selection_pointer: Point::default(),
             selection_scroll: None,
             cwd: None,
+            file_opener: std::env::home_dir().map(|home| home.join(".config/herdr/file-opener")).filter(|p| p.is_file()),
             link: None,
             right_click_to_program: false,
             text_scale: 1.0,
@@ -1138,27 +1141,54 @@ impl TerminalView {
         let g = self.grid.borrow();
         let (x, y) = local(&g, pos);
         let (col, row) = (x / f32::from(g.cell.width), y / f32::from(g.cell.height));
-        let mut target = None;
+        let helper = self.file_opener.is_some();
+        let mut paths = Vec::new();
         let hit = g.vt.link_at(col as u16, row as u16, |text, at, joined| {
-            // In lines joined back together only a file that exists proves the join right.
-            if let Some(range) = links::find(text, at)
-                && let Some(link) = links::resolve(&text[range.clone()], self.cwd.as_deref())
-                && (!joined || matches!(link, links::Target::File(_)))
-            {
-                target = Some(LinkTarget::External(link));
-                return Some(range);
+            if let Some(range) = links::find(text, at) {
+                let raw = &text[range.clone()];
+                if helper && links::is_file_link(raw) {
+                    if !paths.iter().any(|p| p == raw) { paths.push(raw.to_owned()); }
+                    return Some(range);
+                }
+                if let Some(target) = links::resolve(raw, self.cwd.as_deref())
+                    && (!joined || matches!(target, links::Target::File(_))) {
+                    return Some(range);
+                }
             }
-            if joined {
-                return None;
-            }
+            if joined { return None; }
+            if let Some((range, _)) = links::number_link(text, at) { return Some(range); }
             let range = links::word(text, at)?;
-            let address = self.host.terminal_address(&text[range.clone()], &self.address)?;
-            target = Some(LinkTarget::Terminal(address));
+            self.host.terminal_address(&text[range.clone()], &self.address)?;
             Some(range)
         })?;
-        // OSC 8 links bypass text detection.
-        let target = target.or_else(|| links::resolve(&hit.target, self.cwd.as_deref()).map(LinkTarget::External))?;
+        let raw = &hit.target;
+        let target = if let Some(address) = self.host.terminal_address(raw, &self.address) {
+            LinkTarget::Terminal(address)
+        } else if let Some((_, target)) = links::number_link(raw, 0).filter(|(r, _)| r.len() == raw.len()) {
+            LinkTarget::External(target)
+        } else if helper && links::is_file_link(raw) {
+            if paths.is_empty() { paths.push(raw.clone()); }
+            paths.sort_by_key(|p| std::cmp::Reverse(p.len()));
+            LinkTarget::FileOpener(paths)
+        } else {
+            LinkTarget::External(links::resolve(raw, self.cwd.as_deref())?)
+        };
         Some((target, hit.spans))
+    }
+
+    fn open_file_link(&self, paths: Vec<String>, cx: &mut Context<Self>) {
+        let Some(program) = self.file_opener.clone() else { return };
+        let machine = self.address.split_once('/').map_or("", |(m, _)| m).to_owned();
+        let cwd = self.cwd.clone().unwrap_or_default();
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_executor().spawn(async move {
+                let output = crate::spawn::command(program).arg(machine).arg(cwd).args(paths).output().map_err(|e| e.to_string())?;
+                if output.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&output.stderr).trim().to_owned()) }
+            }).await;
+            if let Err(body) = result {
+                let _ = this.update(cx, |_, cx| cx.emit(TerminalEvent::Notice { title: "Cannot open file".into(), body }));
+            }
+        }).detach();
     }
 
     fn start_selection(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
@@ -2077,6 +2107,31 @@ fn row_decorations(row: &[vt::Cell], ops: &mut Vec<RowOp>) {
             _ => ops.push(RowOp::Decoration { from: start, to: x, underline, strike }),
         }
     }
+    let mut candidates = row.windows(2).enumerate().filter(|(_, pair)| {
+        pair[0].text == "-" && pair[1].text.as_bytes().first().is_some_and(u8::is_ascii_digit)
+    }).peekable();
+    if candidates.peek().is_none() { return; }
+    let mut text = String::new();
+    let mut offsets = Vec::with_capacity(row.len() + 1);
+    for (i, c) in row.iter().enumerate() {
+        offsets.push(text.len());
+        if c.text.is_empty() {
+            if i == 0 || !row[i - 1].wide { text.push(' '); }
+        } else {
+            text.push_str(&c.text);
+        }
+    }
+    offsets.push(text.len());
+    for (i, _) in candidates {
+        let at = offsets[i];
+        if let Some((range, _)) = links::number_link(&text, at)
+            && links::find(&text, at).is_none()
+        {
+            let from = offsets.partition_point(|&b| b <= range.start) - 1;
+            let to = offsets.partition_point(|&b| b < range.end);
+            ops.push(RowOp::Decoration { from, to, underline: Some((vt::Underline::Single, cell_color(&row[from]))), strike: None });
+        }
+    }
 }
 
 /// The find field's editor colors, following the theme at open time.
@@ -2532,6 +2587,7 @@ impl TerminalView {
                 {
                     match target {
                         LinkTarget::External(target) => links::open(&target),
+                        LinkTarget::FileOpener(paths) => this.open_file_link(paths, cx),
                         LinkTarget::Terminal(address) => cx.emit(TerminalEvent::Peek(address)),
                     }
                     return;
@@ -2555,7 +2611,10 @@ impl TerminalView {
                     return;
                 }
                 drop(g);
-                if this.mouse(GHOSTTY_MOUSE_ACTION_PRESS, Some(ev.button), ev.position, ev.modifiers) {
+                // A plain click on a link stays Herdr's: programs that open links on any click
+                // (Claude Code believes it runs in Ghostty) would open them a double-click wait late.
+                let on_link = matches!(this.link_at(ev.position), Some((LinkTarget::External(_) | LinkTarget::FileOpener(_), _)));
+                if !on_link && this.mouse(GHOSTTY_MOUSE_ACTION_PRESS, Some(ev.button), ev.position, ev.modifiers) {
                     // The program took the click: Herdr's old selection ends, so a copy can't repeat it.
                     this.clear_selection(cx);
                 } else {
@@ -4097,6 +4156,86 @@ mod tests {
         cx.simulate_mouse_down(point(px(50.), px(50.)), MouseButton::Left, Modifiers::default());
         cx.simulate_mouse_up(point(px(50.), px(50.)), MouseButton::Left, Modifiers::default());
         assert_eq!(terminal.read_with(cx, |t, _| t.grid.borrow().vt.selection_text()), None);
+    }
+
+    #[gpui::test]
+    fn a_plain_click_on_a_link_never_reaches_the_program(cx: &mut gpui::TestAppContext) {
+        use gpui::*;
+
+        struct Root(Entity<super::TerminalView>);
+        impl Render for Root {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().w(px(400.)).h(px(100.)).child(self.0.clone())
+            }
+        }
+        cx.update(gpui_base::init);
+        let (root, cx) = cx.add_window_view(|_, cx| {
+            Root(cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), crate::mods::Host::detached(), Default::default(), "t1".into(), (40, 5), cx)))
+        });
+        cx.run_until_parked();
+        let terminal = root.read_with(cx, |root, _| root.0.clone());
+        terminal.update(cx, |t, _| t.grid.borrow_mut().vt.write(b"\x1b[?1000hhttps://example.com/path\r\nplain words here"));
+        let (link, text) = terminal.read_with(cx, |t, _| {
+            let g = t.grid.borrow();
+            let at = |col: f32, row: f32| g.origin + point(g.cell.width * (col + 0.5), g.cell.height * (row + 0.5));
+            (at(5., 0.), at(3., 1.))
+        });
+        cx.simulate_mouse_down(link, MouseButton::Left, Modifiers::default());
+        assert!(terminal.read_with(cx, |t, _| t.grid.borrow().buttons_down.is_empty()));
+        cx.simulate_mouse_up(link, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_down(text, MouseButton::Left, Modifiers::default());
+        assert!(terminal.read_with(cx, |t, _| t.grid.borrow().buttons_down.contains(&MouseButton::Left)));
+        cx.simulate_mouse_up(text, MouseButton::Left, Modifiers::default());
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    fn file_click_passes_source_and_full_path_to_the_opener(cx: &mut gpui::TestAppContext) {
+        use gpui::*;
+        use std::os::unix::fs::PermissionsExt;
+        struct Root(Entity<super::TerminalView>);
+        impl Render for Root {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().w(px(400.)).h(px(100.)).child(self.0.clone())
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("herdr-file-click-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let opener = dir.join("opener");
+        std::fs::write(&opener, "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"${0%/*}/received\"\n").unwrap();
+        std::fs::set_permissions(&opener, std::fs::Permissions::from_mode(0o700)).unwrap();
+        cx.update(gpui_base::init);
+        let (root, cx) = cx.add_window_view(|_, cx| {
+            Root(cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), crate::mods::Host::detached(), Default::default(), "t1".into(), (40, 5), cx)))
+        });
+        cx.run_until_parked();
+        let terminal = root.read_with(cx, |root, _| root.0.clone());
+        let mods = Modifiers { platform: cfg!(target_os = "macos"), control: !cfg!(target_os = "macos"), ..Default::default() };
+        for (address, expected_machine, bytes, expected) in [
+            ("t1", "", "~/reports/a path/graph.html", "~/reports/a path/graph.html"),
+            ("box/t2", "box", "~/reports/transfers/from/a/long/path/with/several/folders/graph.html", "~/reports/transfers/from/a/long/path/with/several/folders/graph.html"),
+            ("box/t2", "box", "\x1b]8;;file://box/work/a%20b.html\x1b\\report\x1b]8;;\x1b\\", "file://box/work/a%20b.html"),
+        ] {
+            let at = terminal.update(cx, |t, _| {
+                t.address = address.into();
+                t.cwd = Some("/work".into());
+                t.file_opener = Some(opener.clone());
+                let mut g = t.grid.borrow_mut();
+                g.vt.write(b"\x1b[2J\x1b[H\x1b[?1000h");
+                g.vt.write(bytes.as_bytes());
+                g.origin + point(g.cell.width * 3.5, g.cell.height * 0.5)
+            });
+            cx.simulate_mouse_down(at, MouseButton::Left, mods);
+            cx.simulate_mouse_up(at, MouseButton::Left, mods);
+            cx.run_until_parked();
+            let received = std::fs::read_to_string(dir.join("received")).unwrap();
+            let mut args = received.lines();
+            assert_eq!(args.next(), Some(expected_machine));
+            assert_eq!(args.next(), Some("/work"));
+            assert_eq!(args.next(), Some(expected));
+            std::fs::remove_file(dir.join("received")).unwrap();
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[gpui::test]

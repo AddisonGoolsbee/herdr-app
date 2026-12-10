@@ -165,6 +165,8 @@ the highlighted line shows where it will land.
   Ctrl-click (Cmd-click on macOS) a live terminal address in terminal text to
   peek at it. Bare addresses refer to the machine of the terminal showing them;
   use `machine/address` for another machine. Names and non-live addresses aren't links.
+Ctrl-click a file path (Cmd-click on macOS) to open it. To handle files from other machines, install an executable at ~/.config/herdr/file-opener and restart the app. It receives the pane's machine name (empty for local), working directory, and candidate paths, longest first for wrapped text. Check the candidates on the source machine. A nonzero exit displays stderr in the window. Web links keep their usual handler.
+
 - **Agent navigation order** belongs to the mods. A mod displaying agents calls
   `setAgentOrder(list.map(a => a.address))` on render so `agent.next` /
   `agent.prev` follow its list.

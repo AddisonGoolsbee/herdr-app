@@ -95,6 +95,8 @@ the same tab. Give `direction` or `target`, not both. Focus stays with the same 
 herdr-app do pane.swap '{"pane":"p12","target":"p14"}'
 ```
 
+Ctrl-click a file path (Cmd-click on macOS) to open it. To handle files from other machines, install an executable at ~/.config/herdr/file-opener and restart the app. It receives the pane's machine name (empty for local), working directory, and candidate paths, longest first for wrapped text. Check the candidates on the source machine. A nonzero exit displays stderr in the window. Web links keep their usual handler.
+
 `terminal.select_all {terminal?}` selects a terminal's whole screen and scrollback,
 ready for `terminal.copy`. Without a target it follows keyboard focus. In vim and
 other alternate-screen apps, it selects only that screen. Cmd+A runs it on macOS;

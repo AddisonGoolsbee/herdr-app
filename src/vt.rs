@@ -1766,6 +1766,8 @@ impl Vt {
             ghostty_render_state_row_cells_get(c, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_RAW, &mut raw as *mut _ as *mut c_void);
             let mut wide: GhosttyCellWide = GHOSTTY_CELL_WIDE_NARROW;
             ghostty_cell_get(raw, GHOSTTY_CELL_DATA_WIDE, &mut wide as *mut _ as *mut c_void);
+            let mut linked = false;
+            ghostty_cell_get(raw, GHOSTTY_CELL_DATA_HAS_HYPERLINK, &mut linked as *mut _ as *mut c_void);
 
             let mut style = GhosttyStyle { size: std::mem::size_of::<GhosttyStyle>(), ..Default::default() };
             ghostty_render_state_row_cells_get(c, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_STYLE, &mut style as *mut _ as *mut c_void);
@@ -1807,6 +1809,7 @@ impl Vt {
                 text.clear();
                 style.underline = 0;
                 style.strikethrough = false;
+                linked = false;
             }
 
             // Contrast adjustment is opt-in; graphics always keep their colors.
@@ -1837,7 +1840,7 @@ impl Vt {
                 bold: style.bold,
                 italic: style.italic,
                 faint: style.faint,
-                underline,
+                underline: underline.or(linked.then_some(Underline::Single)),
                 underline_color,
                 strike: style.strikethrough,
                 wide: wide == GHOSTTY_CELL_WIDE_WIDE,
@@ -2851,6 +2854,15 @@ mod tests {
         assert_eq!(hit.target, "https://herdr.dev");
         assert_eq!(hit.spans, vec![(0, 4, 11)]);
         assert_eq!(vt.link_at(13, 0, found), None);
+    }
+
+    #[test]
+    fn marked_links_are_underlined() {
+        let mut vt = Vt::new(30, 2);
+        vt.write(b"see \x1b]8;;https://herdr.dev\x1b\\the docs\x1b]8;;\x1b\\ now");
+        let frame = vt.frame();
+        let underlined: Vec<bool> = frame.rows[0][..15].iter().map(|c| c.underline.is_some()).collect();
+        assert_eq!(underlined, [[false; 4].as_slice(), &[true; 8], &[false; 3]].concat());
     }
 
     #[test]

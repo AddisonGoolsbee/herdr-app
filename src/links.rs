@@ -56,6 +56,20 @@ pub fn word(text: &str, at: usize) -> Option<Range<usize>> {
     (start <= at && at < end).then_some(start..end)
 }
 
+static NUMBER_LINKS: LazyLock<std::collections::BTreeMap<String, String>> = LazyLock::new(|| (|| {
+    let path = std::env::home_dir()?.join(".config/herdr/number-links.json");
+    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+})().unwrap_or_default());
+
+pub fn number_link(text: &str, at: usize) -> Option<(Range<usize>, Target)> {
+    let range = word(text, at)?;
+    let id = &text[range.clone()];
+    let (prefix, digits) = id.split_once('-')?;
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) { return None; }
+    let url = NUMBER_LINKS.get(prefix)?.replace("{id}", id);
+    Some((range, Target::Url(url)))
+}
+
 /// Bare addresses refer to the hovered terminal's machine, never its names.
 pub fn terminal_address<'a>(word: &str, source: &str, live: impl IntoIterator<Item = &'a str>) -> Option<String> {
     let address = if word.contains('/') {
@@ -72,13 +86,20 @@ pub enum Target {
     File(PathBuf),
 }
 
+pub fn has_scheme(link: &str) -> bool {
+    link.split_once(':').is_some_and(|(s, _)| {
+        s.len() > 1 && s.starts_with(|c: char| c.is_ascii_alphabetic()) && s.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
+    })
+}
+
+pub fn is_file_link(link: &str) -> bool {
+    link.starts_with("file://") || !has_scheme(link)
+}
+
 /// What a link opens. File paths count only when they exist here; relative
 /// ones need the terminal's folder.
 pub fn resolve(link: &str, cwd: Option<&Path>) -> Option<Target> {
-    let scheme = link.split_once(':').is_some_and(|(s, _)| {
-        s.len() > 1 && s.starts_with(|c: char| c.is_ascii_alphabetic()) && s.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
-    });
-    if scheme {
+    if has_scheme(link) {
         // Windows can't open a file URL whose path is percent-encoded, the way programs write them.
         if let Some(path) = file_url_path(link).filter(|p| p.exists()) {
             return Some(Target::File(path));
