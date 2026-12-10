@@ -2257,92 +2257,103 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, w
     // Paint all program backgrounds first, then search overlays, then text.
     // This lets a match highlight sit below glyphs without contaminating
     // cached RowOps or the terminal's own selection/copy state.
-    for (y, (_, ops, _)) in painted.iter().enumerate() {
-        for op in ops {
-            match op {
-                RowOp::Bg { from, to, color } => {
-                    let b = Bounds::new(at(*from, y), size(cell.width * (to - from) as f32, cell.height));
-                    window.paint_quad(fill(snap_box(b), *color));
-                }
-                _ => {}
-            }
-        }
-    }
-    for selected in [false, true] {
-        for span in frame.search_spans.iter().filter(|span| span.selected == selected) {
-            let y = span.row as usize;
-            let Some(row) = frame.rows.get(y) else { continue };
-            let start = span.start as usize;
-            let end = (span.end as usize + 1).min(row.len());
-            if start >= end {
-                continue;
-            }
-            let opacity = if selected { 0.55 } else { 0.28 };
-            let highlight = crate::settings::color("accent").opacity(opacity);
-            let b = Bounds::new(at(start, y), size(cell.width * (end - start) as f32, cell.height));
-            window.paint_quad(fill(snap_box(b), highlight));
-        }
-    }
-    for (y, (_, ops, _)) in painted.iter().enumerate() {
-        for op in ops {
-            match op {
-                RowOp::Bg { .. } => {}
-                RowOp::Sprite { x, text, color } => crate::sprites::paint(text, Bounds::new(at(*x, y), cell), *color, window),
-                RowOp::Icon { x, offset, font, glyph, size, color } => {
-                    let _ = window.paint_glyph(at(*x, y) + *offset, *font, *glyph, *size, *color);
-                }
-                RowOp::Text { x, line } => {
-                    paint_cell_text(line, at(*x, y), metrics, window, cx);
-                }
-                RowOp::Decoration { from, to, underline, strike } => {
-                    let width = cell.width * (to - from) as f32;
-                    let line = |offset: Pixels, thickness: Pixels| snap_box(Bounds::new(at(*from, y) + point(px(0.0), offset), size(width, thickness)));
-                    let (top, thick) = (metrics.underline, metrics.underline_thickness);
-                    match *underline {
-                        None => {}
-                        Some((vt::Underline::Single, color)) => window.paint_quad(fill(line(top, thick), color)),
-                        Some((vt::Underline::Double, color)) => {
-                            // A line above and a line below where the single one is, as Ghostty draws it.
-                            let top = top.min(cell.height - thick * 2.0);
-                            window.paint_quad(fill(line(top - thick, thick), color));
-                            window.paint_quad(fill(line(top + thick, thick), color));
-                        }
-                        Some((vt::Underline::Curly, color)) => {
-                            // GPUI's wave is three thicknesses tall, around its middle.
-                            let offset = (top - thick).min(cell.height - thick * 3.0);
-                            let style = UnderlineStyle { thickness: thick, color: Some(color), wavy: true };
-                            window.paint_underline(at(*from, y) + point(px(0.0), offset), width, &style);
-                        }
-                        Some((vt::Underline::Dotted, color)) => {
-                            // Dots wider than the line and about a dot apart, at least one a cell, as Ghostty draws them.
-                            let (width, radius) = (f32::from(cell.width) * scale, std::f32::consts::FRAC_1_SQRT_2 * f32::from(thick) * scale);
-                            let count = (width / (4.0 * radius)).ceil().min((width / (3.0 * radius)).floor()).min((width / (2.0 * radius + 1.0)).floor()).max(1.0);
-                            let (step, dot) = (cell.width / count, px(2.0 * radius / scale));
-                            let offset = (top + (thick - dot) / 2.0).min(cell.height - dot);
-                            for i in 0..(to - from) * count as usize {
-                                let b = Bounds::new(at(*from, y) + point(step * (i as f32 + 0.5) - dot / 2.0, offset), size(dot, dot));
-                                window.paint_quad(fill(b, color).corner_radii(dot / 2.0));
-                            }
-                        }
-                        Some((vt::Underline::Dashed, color)) => {
-                            // In every cell a dash, a gap, and the start of the next dash, as Ghostty draws it.
-                            let width = f32::from(cell.width) * scale;
-                            let dash = (width / 3.0).floor() + 1.0;
-                            for x in *from..*to {
-                                for (start, len) in [(0.0, dash.min(width)), (2.0 * dash, (width - 2.0 * dash).max(0.0))] {
-                                    let b = Bounds::new(at(x, y) + point(px(start / scale), top), size(px(len / scale), thick));
-                                    window.paint_quad(fill(snap_box(b), color));
-                                }
-                            }
-                        }
+    // Each pass is one layer: what's in it shares a draw order, so GPUI
+    // doesn't search its bounds tree for every cell and line.
+    window.paint_layer(bounds, |window| {
+        for (y, (_, ops, _)) in painted.iter().enumerate() {
+            for op in ops {
+                match op {
+                    RowOp::Bg { from, to, color } => {
+                        let b = Bounds::new(at(*from, y), size(cell.width * (to - from) as f32, cell.height));
+                        window.paint_quad(fill(snap_box(b), *color));
                     }
-                    if let Some(color) = *strike {
-                        window.paint_quad(fill(line(metrics.strike, metrics.strike_thickness), color));
+                    _ => {}
+                }
+            }
+        }
+        for selected in [false, true] {
+            for span in frame.search_spans.iter().filter(|span| span.selected == selected) {
+                let y = span.row as usize;
+                let Some(row) = frame.rows.get(y) else { continue };
+                let start = span.start as usize;
+                let end = (span.end as usize + 1).min(row.len());
+                if start >= end {
+                    continue;
+                }
+                let opacity = if selected { 0.55 } else { 0.28 };
+                let highlight = crate::settings::color("accent").opacity(opacity);
+                let b = Bounds::new(at(start, y), size(cell.width * (end - start) as f32, cell.height));
+                window.paint_quad(fill(snap_box(b), highlight));
+            }
+        }
+    });
+    window.paint_layer(bounds, |window| {
+        for (y, (_, ops, _)) in painted.iter().enumerate() {
+            for op in ops {
+                match op {
+                    RowOp::Bg { .. } | RowOp::Decoration { .. } => {}
+                    RowOp::Sprite { x, text, color } => crate::sprites::paint(text, Bounds::new(at(*x, y), cell), *color, window),
+                    RowOp::Icon { x, offset, font, glyph, size, color } => {
+                        let _ = window.paint_glyph(at(*x, y) + *offset, *font, *glyph, *size, *color);
+                    }
+                    RowOp::Text { x, line } => {
+                        paint_cell_text(line, at(*x, y), metrics, window, cx);
                     }
                 }
             }
         }
-    }
+    });
+    window.paint_layer(bounds, |window| {
+        for (y, (_, ops, _)) in painted.iter().enumerate() {
+            for op in ops {
+                let RowOp::Decoration { from, to, underline, strike } = op else { continue };
+                let width = cell.width * (to - from) as f32;
+                let line = |offset: Pixels, thickness: Pixels| snap_box(Bounds::new(at(*from, y) + point(px(0.0), offset), size(width, thickness)));
+                let (top, thick) = (metrics.underline, metrics.underline_thickness);
+                match *underline {
+                    None => {}
+                    Some((vt::Underline::Single, color)) => window.paint_quad(fill(line(top, thick), color)),
+                    Some((vt::Underline::Double, color)) => {
+                        // A line above and a line below where the single one is, as Ghostty draws it.
+                        let top = top.min(cell.height - thick * 2.0);
+                        window.paint_quad(fill(line(top - thick, thick), color));
+                        window.paint_quad(fill(line(top + thick, thick), color));
+                    }
+                    Some((vt::Underline::Curly, color)) => {
+                        // GPUI's wave is three thicknesses tall, around its middle.
+                        let offset = (top - thick).min(cell.height - thick * 3.0);
+                        let style = UnderlineStyle { thickness: thick, color: Some(color), wavy: true };
+                        window.paint_underline(at(*from, y) + point(px(0.0), offset), width, &style);
+                    }
+                    Some((vt::Underline::Dotted, color)) => {
+                        // Dots wider than the line and about a dot apart, at least one a cell, as Ghostty draws them.
+                        let (width, radius) = (f32::from(cell.width) * scale, std::f32::consts::FRAC_1_SQRT_2 * f32::from(thick) * scale);
+                        let count = (width / (4.0 * radius)).ceil().min((width / (3.0 * radius)).floor()).min((width / (2.0 * radius + 1.0)).floor()).max(1.0);
+                        let (step, dot) = (cell.width / count, px(2.0 * radius / scale));
+                        let offset = (top + (thick - dot) / 2.0).min(cell.height - dot);
+                        for i in 0..(to - from) * count as usize {
+                            let b = Bounds::new(at(*from, y) + point(step * (i as f32 + 0.5) - dot / 2.0, offset), size(dot, dot));
+                            window.paint_quad(fill(b, color).corner_radii(dot / 2.0));
+                        }
+                    }
+                    Some((vt::Underline::Dashed, color)) => {
+                        // In every cell a dash, a gap, and the start of the next dash, as Ghostty draws it.
+                        let width = f32::from(cell.width) * scale;
+                        let dash = (width / 3.0).floor() + 1.0;
+                        for x in *from..*to {
+                            for (start, len) in [(0.0, dash.min(width)), (2.0 * dash, (width - 2.0 * dash).max(0.0))] {
+                                let b = Bounds::new(at(x, y) + point(px(start / scale), top), size(px(len / scale), thick));
+                                window.paint_quad(fill(snap_box(b), color));
+                            }
+                        }
+                    }
+                }
+                if let Some(color) = *strike {
+                    window.paint_quad(fill(line(metrics.strike, metrics.strike_thickness), color));
+                }
+            }
+        }
+    });
     {
         let mut g = grid.borrow_mut();
         (g.painted, g.painted_with) = (painted, with);
