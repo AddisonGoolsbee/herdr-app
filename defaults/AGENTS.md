@@ -605,8 +605,8 @@ The main ones:
   `tab.new` keeps the shown space and the target space's selected tab (with no
   space shown, the new space is shown), for work the person looks at later;
   such tabs go last in their space, in the order made. `focus` is a boolean.
-- Panes: `pane.split {direction: "right" | "down", pane?, argv? | mod?, props?}` (a new
-  terminal, or a mod pane; `argv` starts in your interactive shell, for its PATH, and the
+- Panes: `pane.split {direction: "right" | "down", pane?, argv? | mod?, props?, full?}` (a new
+  terminal, or a mod pane; `full: true` makes it span the whole tab's height or width; `argv` starts in your interactive shell, for its PATH, and the
   pane ends with it, keeping its exit code; that shell PATH needs sh, bash, zsh, dash, ksh or
   fish: with other shells (nushell) and on Windows `argv` runs directly), `pane.close {pane?}`,
   `pane.zoom {pane?}`, `pane.focus {pane | terminal}`, `pane.go {direction}`,

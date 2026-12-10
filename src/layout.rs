@@ -595,6 +595,12 @@ impl Node {
         remove_inner(self, id)
     }
 
+    /// Where a split along `axis` goes to span the whole tree: the top-level slot holding `id`, or the root itself.
+    pub fn full_slot(&self, id: &str, axis: Axis) -> Option<String> {
+        let path = self.path_to(id)?;
+        Some(if self.axis() == Some(axis) && path.len() >= 2 { path[1].clone() } else { self.id.clone() })
+    }
+
     /// Puts `new` beside `target` along `axis` (after it). Reuses the parent
     /// if it already runs along that axis, else wraps the target.
     pub fn split(&mut self, target: &str, axis: Axis, new: Node, container_id: String) -> bool {
@@ -777,6 +783,22 @@ mod tests {
 
     fn term(id: &str) -> Node {
         Node::block(id, Content::Terminal { terminal: format!("t-{id}") })
+    }
+
+    #[test]
+    fn full_splits_span_the_whole_tab() {
+        let mut root = Node::container("r", Axis::Row, vec![term("a"), Node::container("c", Axis::Column, vec![term("b"), term("d")]), term("e")]);
+        let at = root.full_slot("d", Axis::Row).unwrap();
+        assert_eq!(at, "c");
+        root.split(&at, Axis::Row, term("n"), "s".into());
+        assert_eq!(root.children().iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["a", "c", "n", "e"]);
+
+        let mut root = Node::container("r", Axis::Column, vec![term("a"), term("b")]);
+        let at = root.full_slot("b", Axis::Row).unwrap();
+        assert_eq!(at, "r");
+        root.split(&at, Axis::Row, term("n"), "s".into());
+        assert_eq!(root.axis(), Some(Axis::Row));
+        assert_eq!(root.children().iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["r", "n"]);
     }
 
     #[test]
