@@ -24,7 +24,9 @@ The app can have several windows. `ls`, `status`, `shot` and `do` ask the
 front one; `herdr-app --window <id> status` asks another, and `status` lists
 the open ones in `windows` (`main`, `2`, ...). All windows show the same
 spaces and layout; each has its own selected space and tab. Open one
-(`do window.new`) only when asked.
+(`do window.new`) only when asked. The reply gives its window ID. Use that ID for subsequent commands; all native windows report the same `pid` in `status`. `do window.close` closes the addressed window without closing its spaces, tabs or terminals. On macOS, closing the last window hides the app.
+
+A user close keeps the pane’s terminal alive for one minute. `pane.reopen` restores the most recently closed pane across all windows. `pane.end` ends the session immediately. Scripted `pane.close` ends it immediately unless called with `{"undo":true}`.
 
 `app.check_updates` checks for newer releases. Settings reports "Up to date"
 only after a successful check; on failure, check the connection and retry.

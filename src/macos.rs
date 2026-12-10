@@ -95,6 +95,8 @@ pub(crate) fn menus(layouts: &[String], shown: Option<&str>) -> Vec<Menu> {
             command("Rename Space…", "space.rename"),
             MenuItem::separator(),
             command("Close Pane", "pane.close"),
+            command("Reopen Closed Pane", "pane.reopen"),
+            command("End Pane Session Now", "pane.end"),
             command("Close Tab", "tab.close"),
             command("Close Space", "space.close"),
             command("Close Window", "window.close"),

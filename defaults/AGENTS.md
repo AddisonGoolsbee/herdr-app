@@ -131,8 +131,7 @@ the highlighted line shows where it will land.
   viewer, a board, a git panel): `pane.split {direction, mod, props}`. A
   mod pane splits, zooms, closes and gets a header like any pane, keeps
   the keyboard when clicked, and is saved with its tab; its `props` tell
-  it what to show (a file, a folder). Closing a terminal pane ends its
-  terminal, and a program exiting closes its pane, even if Herdr was closed.
+  it what to show (a file, a folder). `pane.reopen` restores the most recent user close across all windows for one minute. `pane.end` ends the session immediately. Scripted `pane.close` is immediate unless passed `{"undo":true}`. A program exiting closes its pane.
   Terminal panes are kept by their machine's core (`keep: true`). A lost
   terminal (core crash, reboot, logout) gets a shell in its last folder,
   with the same address; its original command is never run again. Splits
@@ -608,7 +607,7 @@ The main ones:
 - Panes: `pane.split {direction: "right" | "down", pane?, argv? | mod?, props?, full?}` (a new
   terminal, or a mod pane; `full: true` makes it span the whole tab's height or width; `argv` starts in your interactive shell, for its PATH, and the
   pane ends with it, keeping its exit code; that shell PATH needs sh, bash, zsh, dash, ksh or
-  fish: with other shells (nushell) and on Windows `argv` runs directly), `pane.close {pane?}`,
+  fish: with other shells (nushell) and on Windows `argv` runs directly), `pane.close {pane?, undo?}`,
   `pane.zoom {pane?}`, `pane.focus {pane | terminal}`, `pane.go {direction}`,
   `pane.swap {pane?, direction | target}`.
   `pane.zoom` also makes the pane its tab's focused one (the tab isn't

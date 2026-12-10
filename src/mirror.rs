@@ -3,13 +3,21 @@ use crate::{
     layout::{Content, Kind, Node},
     model::{Agent, Model, Recent, Space, Tab},
 };
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
 use std::collections::BTreeMap;
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(from = "WireDocument")]
 pub struct Document {
-    #[serde(default)]
     pub spaces: Vec<SharedSpace>,
+    pub closed_panes: Vec<crate::closed_panes::ClosedPane>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct WireDocument {
+    spaces: Vec<SharedSpace>,
+    closed_panes: Vec<crate::closed_panes::ClosedPane>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -32,6 +40,8 @@ struct SharedTab {
     name: String,
     #[serde(default = "empty_root")]
     root: Node,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    closed_panes: Vec<crate::closed_panes::ClosedPane>,
     /// Fields this build doesn't read, kept so a newer build's survive this one's write.
     #[serde(flatten)]
     rest: serde_json::Map<String, serde_json::Value>,
@@ -39,6 +49,61 @@ struct SharedTab {
 
 fn empty_root() -> Node {
     Node::container("", crate::layout::Axis::Row, vec![])
+}
+
+impl Serialize for Document {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct Wire<'a> { spaces: &'a [SharedSpace] }
+        if self.closed_panes.is_empty() {
+            return Wire { spaces: &self.spaces }.serialize(serializer);
+        }
+        let mut spaces = self.spaces.clone();
+        for p in &self.closed_panes {
+            let i = spaces.iter().position(|s| s.id == p.space).unwrap_or_else(|| {
+                spaces.push(SharedSpace { id: p.space.clone(), name: p.space_name.clone(), folder: p.folder.clone(), ..Default::default() });
+                spaces.len() - 1
+            });
+            let tabs = &mut spaces[i].tabs;
+            let i = tabs.iter().position(|t| t.id == p.tab).unwrap_or_else(|| {
+                tabs.push(SharedTab { id: p.tab.clone(), name: p.tab_name.clone(), root: Node::container(&p.tab, crate::layout::Axis::Row, vec![]),
+                    closed_panes: vec![], rest: Default::default() });
+                tabs.len() - 1
+            });
+            // Even clients without undo regard this terminal as placed. They also preserve unknown tab fields.
+            let mut reservation = p.pane.clone();
+            reservation.hidden = true;
+            reservation.closable = Some(false);
+            reservation.size = Some(crate::layout::Size::Px { px: 0.0 });
+            tabs[i].root.children_mut().ok_or_else(|| serde::ser::Error::custom("Cannot reserve a pane in a tab without a container"))?.push(reservation);
+            tabs[i].closed_panes.push(p.clone());
+        }
+        Wire { spaces: &spaces }.serialize(serializer)
+    }
+}
+
+impl From<WireDocument> for Document {
+    fn from(mut wire: WireDocument) -> Self {
+        wire.spaces.retain_mut(|s| {
+            let was_empty = s.tabs.is_empty();
+            s.tabs.retain_mut(|t| {
+                if t.closed_panes.is_empty() { return true; }
+                for entry in std::mem::take(&mut t.closed_panes) {
+                    if let Some(parent) = t.root.parent_of(&entry.pane.id).map(|p| p.id.clone())
+                        && let Some(children) = t.root.find_mut(&parent).and_then(Node::children_mut)
+                        && let Some(i) = children.iter().position(|n| n.id == entry.pane.id && n.hidden && n.terminal() == entry.pane.terminal())
+                    {
+                        children.remove(i);
+                        wire.closed_panes.push(entry);
+                    }
+                }
+                !t.root.panes().is_empty()
+            });
+            was_empty || !s.tabs.is_empty()
+        });
+        wire.closed_panes.sort_by_key(|p| p.ticket);
+        Self { spaces: wire.spaces, closed_panes: wire.closed_panes }
+    }
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -72,7 +137,7 @@ pub fn local<'a>(id: &'a str, machine: Option<&str>) -> &'a str {
     machine.and_then(|m| id.strip_prefix(m).and_then(|s| s.strip_prefix('/'))).unwrap_or(id)
 }
 
-fn map_node(node: &mut Node, map: &impl Fn(&str) -> String) {
+pub(crate) fn map_node(node: &mut Node, map: &impl Fn(&str) -> String) {
     node.id = map(&node.id);
     match &mut node.kind {
         Kind::Block { content: Content::Terminal { terminal } } => *terminal = map(terminal),
@@ -95,7 +160,10 @@ fn map_node(node: &mut Node, map: &impl Fn(&str) -> String) {
 impl Document {
     pub fn capture(model: &Model, machine: Option<&str>) -> Self {
         let map = |s: &str| local(s, machine).to_owned();
+        let mut closed_panes: Vec<_> = model.closed_panes.get(machine.unwrap_or("")).into_iter().flatten().cloned().map(|mut p| { p.map_ids(&map); p }).collect();
+        closed_panes.sort_by_key(|p| p.ticket);
         Self {
+            closed_panes,
             spaces: model
                 .spaces
                 .iter()
@@ -110,7 +178,7 @@ impl Document {
                         .map(|t| {
                             let mut root = t.root.clone();
                             map_node(&mut root, &map);
-                            SharedTab { id: map(&t.id), name: t.name.clone(), root, rest: t.rest.clone() }
+                            SharedTab { id: map(&t.id), name: t.name.clone(), root, closed_panes: vec![], rest: t.rest.clone() }
                         })
                         .collect(),
                     rest: s.rest.clone(),
@@ -124,6 +192,8 @@ impl Document {
         let at = model.spaces.iter().position(|s| s.machine.as_deref() == machine).unwrap_or(model.spaces.len());
         model.spaces.retain(|s| s.machine.as_deref() != machine);
         let map = |s: &str| qualify(s, machine);
+        let closed = self.closed_panes.iter().cloned().map(|mut p| { p.map_ids(&map); p }).collect();
+        model.closed_panes.insert(machine.unwrap_or("").into(), closed);
         let spaces = self.spaces.iter().map(|s| Space {
             id: map(&s.id),
             name: s.name.clone(),

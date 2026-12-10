@@ -116,7 +116,24 @@ Split a pane (default: the focused one) "right" or "down" with a new terminal, o
 
 ## `pane.close`
 
-Close a pane and end its terminal.
+Close a pane. User closes can be undone for one minute; scripts opt in with undo: true.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+| `undo` | no |
+
+## `pane.reopen`
+
+Reopen the most recently closed pane across all windows.
+
+| Argument | Required |
+|---|---|
+| `ticket` | no |
+
+## `pane.end`
+
+Close a pane and end its terminal immediately.
 
 | Argument | Required |
 |---|---|

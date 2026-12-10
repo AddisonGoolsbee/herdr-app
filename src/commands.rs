@@ -39,8 +39,10 @@ pub const COMMANDS: &[Command] = &[
     cmd("tab.close", &[opt("id"), opt("confirmed")], "Close a tab and end its terminals."),
     cmd("tab.rename", &[opt("id"), opt("name")], "Rename a tab (asks the person when no name; an empty name: called by its number again)."),
     cmd("tab.move", &[opt("id"), opt("index"), opt("by")], "Move a tab (the active one if no id) to a position in its space (1 = first), or `by` places left (-) or right (+), wrapping."),
-    cmd("pane.split", &[req("direction"), opt("pane"), opt("argv"), opt("mod"), opt("props")], "Split a pane (default: the focused one) \"right\" or \"down\" with a new terminal, or with a mod (`mod`, its `props`) beside it."),
-    cmd("pane.close", &[opt("pane")], "Close a pane and end its terminal."),
+    cmd("pane.split", &[req("direction"), opt("pane"), opt("argv"), opt("mod"), opt("props"), opt("full")], "Split a pane (default: the focused one) \"right\" or \"down\" with a new terminal, or with a mod (`mod`, its `props`) beside it. With full true the new pane spans the whole tab's height (right) or width (down)."),
+    cmd("pane.close", &[opt("pane"), opt("undo")], "Close a pane. User closes can be undone for one minute; scripts opt in with undo: true."),
+    cmd("pane.reopen", &[opt("ticket")], "Reopen the most recently closed pane across all windows."),
+    cmd("pane.end", &[opt("pane")], "Close a pane and end its terminal immediately."),
     cmd("terminal.open", &[opt("argv"), opt("folder"), opt("place"), opt("name")], "Start a terminal: as a new tab (place \"tab\", default), or \"right\"/\"down\" of the focused pane."),
     cmd("terminal.keep", &[req("terminal"), opt("place")], "Give a running terminal without a pane (a sub-agent) a pane: a new tab, or \"right\"/\"down\"."),
     cmd("terminal.park", &[req("terminal")], "Take a terminal's pane away and disable core keep; it keeps running (a sub-agent shows under its parent again)."),
@@ -141,7 +143,8 @@ pub fn validate_args(c: &Command, args: &Value) -> Result<(), String> {
                 return Err(format!("{}: unknown argument(s): {}; valid arguments: {valid}", c.name, unknown.join(", ")));
             }
             for (key, value) in args {
-                if matches!(key.as_str(), "id" | "pane" | "space" | "terminal" | "target") && !value.is_string() && !value.is_null() {
+                if key == "undo" && !value.is_boolean() { return Err(format!("{}: undo must be true or false", c.name)); }
+                if matches!(key.as_str(), "id" | "pane" | "space" | "terminal" | "target" | "ticket") && !value.is_string() && !value.is_null() {
                     return Err(format!("{}: argument {key} must be a string (or null to omit it)", c.name));
                 }
             }
@@ -195,8 +198,8 @@ mod tests {
             assert!(validate_args(c, &Value::Null).is_ok());
             assert!(validate_args(c, &json!({})).is_ok());
             assert!(validate_args(c, &json!(["target"])).is_err());
-            let args: serde_json::Map<String, Value> = c.args.iter().map(|a| (a.name.into(), json!("target"))).collect();
-            assert!(validate_args(c, &Value::Object(args)).is_ok());
+            let args: serde_json::Map<String, Value> = c.args.iter().map(|a| (a.name.into(), if a.name == "undo" { json!(true) } else { json!("target") })).collect();
+            assert!(validate_args(c, &Value::Object(args)).is_ok(), "{}", c.name);
         }
         let close = find("space.close").unwrap();
         assert_eq!(validate_args(close, &json!({"space": "X", "confirmed": true})),

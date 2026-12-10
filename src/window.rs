@@ -6,6 +6,7 @@
 
 use crate::hc::Core;
 mod floats;
+mod close_history;
 mod movable;
 mod pane_drag;
 mod pane_resize;
@@ -2384,11 +2385,14 @@ impl AppWindow {
         if !missing.is_empty() && !self.checking_closed {
             self.check_closed(missing, window, cx);
         }
+        let now = model::now_ms();
         let mut orphans = self.live.iter()
-            .filter(|(a, _)| self.model.pane_of(a).is_none() && !self.changing_terminals.contains(*a) && !self.closing_terminals.contains_key(*a))
+            .filter(|(a, _)| self.model.pane_of(a).is_none() && !self.changing_terminals.contains(*a) && !self.closing_terminals.contains_key(*a) && !self.held_for_undo(a))
             .filter_map(|(a, r)| {
                 let machine = a.split_once('/').map(|(m, _)| m);
-                if !self.documents.get(machine.unwrap_or("")).is_some_and(|s| s.available) { return None; }
+                let slot = self.documents.get(machine.unwrap_or(""))?;
+                if !slot.available || slot.pending.is_some() || slot.dirty { return None; }
+                if r["created_ms"].as_u64().is_some_and(|born| now.saturating_sub(born) < PANE_CREATION_GRACE.as_millis() as u64) { return None; }
                 let labels = r.get("labels")?;
                 let space = labels.get("herdr.space")?.as_str().filter(|s| !s.is_empty())?;
                 let tab = labels.get("herdr.tab").and_then(Value::as_str).filter(|s| !s.is_empty());
@@ -2410,17 +2414,19 @@ impl AppWindow {
             let ready = cx.background_executor().spawn(async move {
                 let record = core.call("terminal.get", json!({"terminal":address}))?;
                 let machine = address.split_once('/').map(|(m, _)| m);
-                if !adoptable(&record, &wanted_space, wanted_tab.as_deref(), machine) { return Ok(false); }
+                if !adoptable(&record, &wanted_space, wanted_tab.as_deref(), machine) { return Ok(None); }
                 if record["keep"].as_bool() != Some(true) {
                     core.call("terminal.keep", json!({"terminal":address,"keep":true}))?;
                 }
-                anyhow::Ok(true)
+                let layout = core.call("doc.get", json!({"name":"herdr-app", "on":machine}))?;
+                anyhow::Ok(layout["version"].as_u64())
             }).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.changing_terminals.remove(&addr);
                 if generation != this.core_generation || this.draining { return; }
-                if matches!(ready, Ok(true)) && this.model.pane_of(&addr).is_none()
-                    && this.require_document(addr.split_once('/').map(|(m, _)| m)).is_ok()
+                if let Ok(Some(version)) = ready && !this.held_for_undo(&addr) && this.model.pane_of(&addr).is_none()
+                    && this.documents.get(addr.split_once('/').map_or("", |(m, _)| m))
+                        .is_some_and(|s| s.available && !s.dirty && s.pending.is_none() && s.version == version)
                 {
                     this.adopt(&addr, &space, tab.as_deref());
                     this.sync(window, cx);
@@ -2831,7 +2837,7 @@ impl AppWindow {
         let mut born = self.born.borrow_mut();
         // Keep launch facts until hidden panes have passed through `check_closed`.
         born.retain(|_, t| t.elapsed() < Duration::from_secs(30));
-        born.get(addr).is_some_and(|t| t.elapsed() < Duration::from_secs(5))
+        born.get(addr).is_some_and(|t| t.elapsed() < PANE_CREATION_GRACE)
     }
 
     /// Gives a running terminal without a pane (a sub-agent, say) one in the
@@ -2944,7 +2950,7 @@ impl AppWindow {
     /// Kills terminals and their sub-agents, all the way down. Core keeps a
     /// sub-agent running when its parent dies; closing one here means done with
     /// its whole tree. Kept sub-agents (given a tab) are the person's: spared.
-    fn kill(&mut self, addresses: &[String], cx: &mut Context<Self>) {
+    fn kill_targets(&self, addresses: &[String]) -> Vec<String> {
         let mut doomed: Vec<String> = addresses.to_vec();
         let mut i = 0;
         while i < doomed.len() {
@@ -2958,6 +2964,11 @@ impl AppWindow {
             }
             i += 1;
         }
+        doomed
+    }
+
+    fn kill(&mut self, addresses: &[String], cx: &mut Context<Self>) {
+        let doomed = self.kill_targets(addresses);
         self.closing_terminals.extend(doomed.iter().cloned().map(|a| (a, false)));
         // Off the UI thread: a kill waits for the program to go, and for slow machines.
         let core = self.core.clone();
@@ -3109,7 +3120,7 @@ impl AppWindow {
             if !args.is_object() { args = json!({}); }
             args["machine"] = json!(machine);
         }
-        if matches!(name, "space.new" | "space.close" | "space.rename" | "space.move" | "tab.new" | "tab.close" | "tab.rename" | "tab.move" | "pane.split" | "pane.close" | "pane.swap" | "terminal.keep" | "terminal.park") {
+        if matches!(name, "space.new" | "space.close" | "space.rename" | "space.move" | "tab.new" | "tab.close" | "tab.rename" | "tab.move" | "pane.split" | "pane.close" | "pane.end" | "pane.swap" | "pane.resize" | "pane.restore" | "pane.minimize" | "terminal.keep" | "terminal.park") {
             let node = ["id", "space", "pane"].into_iter().find_map(|k| Self::arg(&args, k));
             let target = node.and_then(|id| self.model.space(id).or_else(|| self.model.space_of(id))).or_else(|| self.model.active_space());
             let machine = if name == "space.new" { Self::arg(&args, "machine") }
@@ -3292,11 +3303,22 @@ impl AppWindow {
                 };
                 self.answer(r);
             }
-            "pane.close" => {
+            "pane.reopen" => {
+                let wanted = match Self::arg(a, "ticket").map(str::parse).transpose() { Ok(id) => id, Err(_) => return self.fail("Invalid close ticket") };
+                let result = self.reopen(wanted, window, cx);
+                self.answer(result);
+                return;
+            }
+            "pane.close" | "pane.end" => {
                 let Some(pane) = Self::owned(a, "pane").or_else(|| self.model.focused_pane()) else { return self.fail("no pane to close") };
                 let Some(c) = self.model.tab_of(&pane) else { return self.fail(format!("no pane {pane:?}")) };
                 if c.root.find(&pane).is_some_and(|n| !n.closable()) {
                     return;
+                }
+                if name == "pane.close" && a.get("undo").and_then(Value::as_bool).unwrap_or(person) {
+                    let result = self.remember_close(&pane, cx);
+                    self.answer(result);
+                    return self.sync(window, cx);
                 }
                 if c.root.panes().len() == 1 {
                     let id = c.id.clone();
@@ -4187,6 +4209,7 @@ impl AppWindow {
     // ---- mods on disk ----------------------------------------------------
 
     fn poll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.expire_closes(cx);
         self.flush_documents(false, window, cx);
         let ready = Self::update_label();
         if ready != self.update_ready {
@@ -5133,7 +5156,7 @@ fn swap_by(args: &Value) -> Result<SwapBy<'_>, String> {
 
 fn needs_model_pane(name: &str, args: &Value) -> bool {
     match name {
-        "pane.split" | "pane.close" | "pane.zoom" | "pane.swap" | "terminal.show" => AppWindow::arg(args, "pane").is_none(),
+        "pane.split" | "pane.close" | "pane.end" | "pane.zoom" | "pane.swap" | "terminal.show" => AppWindow::arg(args, "pane").is_none(),
         "pane.go" => true,
         "terminal.open" | "terminal.keep" => matches!(AppWindow::arg(args, "place"), Some("right" | "down")),
         _ => false,
@@ -5272,6 +5295,8 @@ fn sized(slot: Div, n: &Node, axis: Axis, total_weight: f32) -> Div {
 fn running_argv(rec: &serde_json::Map<String, Value>) -> Option<&Value> {
     rec.get("foreground").and_then(|f| f.get("argv")).filter(|a| a.as_array().is_some_and(|a| !a.is_empty())).or_else(|| rec.get("argv"))
 }
+
+const PANE_CREATION_GRACE: Duration = Duration::from_secs(5);
 
 /// Whether the core's record still puts a terminal in this space and tab and
 /// it still runs. A listing taken just before it ended still shows it running,
@@ -7202,6 +7227,38 @@ export default class Probe extends View {
                 assert_eq!(order(this), ["t1", "t2", "t3"]);
             }
         });
+    }
+
+    #[test]
+    fn close_history_shortcut_reopens_in_the_originating_window() {
+        in_own_process("close_history_window_keys");
+    }
+
+    #[gpui::test]
+    fn close_history_window_keys(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("close_history_window_keys") { return; }
+        let mut app = cx.clone();
+        let (first, a) = open_window(cx, "unused", "", json!({"id":"context","type":"block","content":{"tab":"active"}}));
+        let home = crate::mods::app_dir();
+        let (second, b) = app.add_window_view(|window, cx| super::AppWindow::with_file_events(crate::hc::offline(), "2".into(), Some(crate::files::FileEvents::for_test(home)), window, cx));
+        for (view, cx, pane, addr) in [(&first, &mut *a, "one", "t1"), (&second, &mut *b, "two", "t2")] {
+            view.update_in(cx, |this, window, cx| {
+                this.model.add_space(pane, pane, "/", super::Tab::new(&format!("tab-{pane}"), "", &format!("pane-{pane}"), addr));
+                this.documents.entry(String::new()).or_default().available = true;
+                this.live.insert(addr.into(), json!({"state":"live"}));
+                this.sync(window, cx);
+                crate::keys::install(crate::keys::parse(r#"{"global":{"cmd-w":"pane.close","cmd-shift-t":"pane.reopen"}}"#).unwrap(), cx);
+            });
+            cx.simulate_keystrokes("cmd-w");
+            assert!(view.update(cx, |this, _| this.model.pane_of(addr).is_none()));
+            assert!(view.update(cx, |this, _| this.overlays.iter().all(|o| o.kind != super::OverlayKind::Toast)));
+        }
+        a.simulate_keystrokes("cmd-shift-t");
+        assert_eq!(second.update(b, |this, _| this.model.focused_pane()).as_deref(), Some("pane-two"));
+        assert!(first.update(a, |this, _| this.model.pane_of("t1").is_none()));
+        b.simulate_keystrokes("cmd-shift-t");
+        assert_eq!(first.update(a, |this, _| this.model.focused_pane()).as_deref(), Some("pane-one"));
     }
 
     #[test]

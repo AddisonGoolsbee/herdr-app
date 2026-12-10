@@ -83,6 +83,7 @@ pub struct Agent {
 #[derive(Default)]
 pub struct Model {
     pub spaces: Vec<Space>,
+    pub closed_panes: BTreeMap<String, Vec<crate::closed_panes::ClosedPane>>,
     /// The selected space.
     pub active: Option<String>,
     pub recent: Vec<Recent>,
