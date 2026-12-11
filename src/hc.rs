@@ -559,8 +559,10 @@ impl Core {
         self.hello["features"].as_array().is_some_and(|features| features.iter().any(|f| f == "size_control"))
     }
 
-    pub fn attach(&self, terminal: &str, cols: u16, rows: u16, display: Value, resumed: bool) -> Result<Attached> {
+    /// `elsewhere`: another window may be showing it, so attaching must not take its size.
+    pub fn attach(&self, terminal: &str, cols: u16, rows: u16, display: Value, elsewhere: bool) -> Result<Attached> {
         let size_control = self.supports_size_control();
+        let resumed = size_control || elsewhere;
         let mut params = json!({"terminal": terminal, "cols": cols, "rows": rows, "history": 2000, "display": display, "resumed": resumed});
         if size_control {
             params["size_control"] = true.into();
@@ -573,7 +575,7 @@ impl Core {
         if size_control && resumed && result["size_control"] != true {
             // The fallback paint may use another viewer's grid. Claim before
             // replay and keep a viewer attached while making the switch.
-            params["resumed"] = false.into();
+            params["resumed"] = elsewhere.into();
             params["size_control"] = false.into();
             let active = self.call("terminal.attach", params.clone());
             self.detach(channel);
@@ -658,17 +660,17 @@ impl Drop for Core {
 /// fails at once, and it never reports the loss (so nothing reconnects).
 #[cfg(test)]
 pub fn offline() -> Arc<Core> {
-    test_core(true).0
+    test_core(true, Value::Null).0
 }
 
 #[cfg(test)]
-fn test_core(closed: bool) -> (Arc<Core>, mpsc::Receiver<Vec<u8>>) {
+fn test_core(closed: bool, hello: Value) -> (Arc<Core>, mpsc::Receiver<Vec<u8>>) {
     let (writer, frames) = mpsc::channel();
     let (lost_tx, lost) = async_channel::bounded(1);
     std::mem::forget(lost_tx);
     let child = std::process::Command::new(std::env::current_exe().unwrap()).arg("--help").stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
     let core = Arc::new(Core {
-        hello: Value::Null,
+        hello,
         writer,
         routes: Arc::new(Mutex::new(Routes { closed, ..Default::default() })),
         next_id: AtomicU64::new(1),
@@ -688,7 +690,18 @@ pub enum Sent {
 /// every other call, handing back the attaches and resizes the app sends.
 #[cfg(test)]
 pub fn recording() -> (Arc<Core>, mpsc::Receiver<Sent>) {
-    let (core, frames) = test_core(false);
+    recording_with(Value::Null)
+}
+
+/// The same, behind a local core that has size control: a remote machine's older core.
+#[cfg(test)]
+pub fn recording_relayed() -> (Arc<Core>, mpsc::Receiver<Sent>) {
+    recording_with(json!({"features": ["size_control"]}))
+}
+
+#[cfg(test)]
+fn recording_with(hello: Value) -> (Arc<Core>, mpsc::Receiver<Sent>) {
+    let (core, frames) = test_core(false, hello);
     let routes = core.routes.clone();
     let (sent, seen) = mpsc::channel();
     std::thread::spawn(move || {
@@ -719,7 +732,7 @@ pub fn recording() -> (Arc<Core>, mpsc::Receiver<Sent>) {
 
 #[cfg(test)]
 pub fn with_test_rpc(mut rpc: impl FnMut(Value) -> Option<std::result::Result<Value, Value>> + Send + 'static) -> Arc<Core> {
-    let (core, frames) = test_core(false);
+    let (core, frames) = test_core(false, Value::Null);
     let routes = core.routes.clone();
     std::thread::spawn(move || {
         for frame in frames {
@@ -921,6 +934,15 @@ mod tests {
 
     #[test]
     fn an_older_relay_path_gets_an_active_attach_before_its_paint_is_drawn() {
+        older_relay_attach(false);
+    }
+
+    #[test]
+    fn an_older_relay_path_leaves_the_size_of_a_terminal_shown_elsewhere() {
+        older_relay_attach(true);
+    }
+
+    fn older_relay_attach(elsewhere: bool) {
         let (writer, frames) = mpsc::channel();
         let (_lost_tx, lost) = async_channel::bounded(1);
         let child = std::process::Command::new(std::env::current_exe().unwrap()).arg("--help").stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
@@ -945,14 +967,14 @@ mod tests {
             };
             reply(first, 7, b"wrong grid");
             let second = request();
-            assert_eq!(second["params"]["resumed"], false);
+            assert_eq!(second["params"]["resumed"], elsewhere);
             assert_eq!(second["params"]["size_control"], false);
             assert_eq!(second["params"]["cols"], 120);
             assert_eq!(second["params"]["rows"], 40);
             reply(second, 8, b"fitted grid");
             assert_eq!(frames.recv_timeout(Duration::from_secs(1)).unwrap(), encode(7, CLOSE, &[]));
         });
-        let attached = core.attach("older/t1", 120, 40, json!({}), true).unwrap();
+        let attached = core.attach("older/t1", 120, 40, json!({}), elsewhere).unwrap();
         assert!(!attached.size_control);
         assert_eq!(attached.channel, 8);
         assert!(matches!(attached.stream.try_recv(), Ok(Stream::Data(bytes)) if bytes == b"fitted grid"));

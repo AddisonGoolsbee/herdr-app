@@ -306,12 +306,13 @@ impl AppWindow {
         let scale = window.scale_factor();
         let active = self.model.active_tab().map(|t| t.id.clone());
         // Without size control the last fit wins, and another window may be showing the other spaces.
+        // Size control is per terminal: a remote core can lack it while this window's core has it.
         let own = self.model.active_space().map(|s| s.id.clone());
-        let legacy = !self.core.supports_size_control();
-        let spaces = self.model.spaces.iter().filter(|s| !legacy || Some(&s.id) == own.as_ref());
-        for tab in spaces.flat_map(|s| &s.tabs).filter(|t| Some(&t.id) != active.as_ref()) {
+        for (space, tab) in self.model.spaces.iter().flat_map(|s| s.tabs.iter().map(move |t| (&s.id, t))).filter(|(_, t)| Some(&t.id) != active.as_ref()) {
+            let ours = Some(space) == own.as_ref();
             for pane in tab.shown().panes() {
                 if let Some(t) = self.terms.get(&pane.id)
+                    && (ours || t.view.read(cx).core_sizes())
                     && let Some((cols, rows)) = self.shown_size(tab, &pane.id, window)
                 {
                     let cell = settings::with_text_scale(self.zoom.text(&pane.id), || crate::terminal::cell_size(window));

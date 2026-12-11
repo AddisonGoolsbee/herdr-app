@@ -2012,10 +2012,10 @@ impl AppWindow {
             }
         }
         let want_terms: HashSet<String> = terms.iter().map(|(id, _)| id.clone()).collect();
-        // Without size control, attaching sets the size; another window may be showing the other spaces.
-        let legacy = !self.core.supports_size_control();
+        // A terminal on a core without size control takes the size of whoever attaches, even when
+        // this window's core has it, and another window may be showing the other spaces.
         let own: HashSet<String> = self.model.active_space().into_iter().flat_map(|s| &s.tabs).flat_map(|t| t.root.terminals()).map(|n| n.id.clone()).collect();
-        let elsewhere = |id: &String| legacy && !displayed.contains(id) && !own.contains(id);
+        let elsewhere = |id: &String| !displayed.contains(id) && !own.contains(id);
         self.attach_waiting = false;
         for (id, address) in terms {
             if self.terms.get(&id).is_some_and(|t| t.address == address) {

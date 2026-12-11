@@ -434,3 +434,43 @@ fn shown_before_attached(cx: &mut gpui::TestAppContext) {
     let resize = std::iter::from_fn(|| sent.recv_timeout(std::time::Duration::from_secs(2)).ok()).find_map(|s| match s { Sent::Resize(c, r) => Some((c, r)), _ => None });
     assert_eq!(resize, Some((80, 24)), "once attached, a terminal shown meanwhile must tell the core its size");
 }
+
+#[test]
+fn other_spaces_on_an_older_remote_core_keep_their_size() {
+    in_own_process("remote_older_core");
+}
+
+#[gpui::test]
+fn remote_older_core(cx: &mut gpui::TestAppContext) {
+    use crate::hc::Sent;
+    use gpui::{px, size};
+    if !running_alone("remote_older_core") { return; }
+    let main: serde_json::Value = serde_json::from_str(include_str!("../../defaults/layouts/main.json")).unwrap();
+    let (view, cx) = open_window(cx, "size-probe", "export default () => null;", main);
+    // This window's core has size control; the machine running the terminals does not.
+    let (core, sent) = crate::hc::recording_relayed();
+    view.update_in(cx, |this, window, cx| {
+        this.folders.retain(|id, _| id == "size-probe");
+        this.core = core;
+        this.model = crate::model::Model::default();
+        this.live.insert("probe-b".into(), serde_json::json!({"state": "live", "cols": 77, "rows": 33}));
+        this.model.add_space("two", "two", "/", super::Tab::new("tb", "", "b", "probe-b"));
+        this.model.add_space("one", "one", "/", super::Tab::new("ta", "", "a", "probe-a"));
+        this.sync(window, cx);
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.executor().advance_clock(std::time::Duration::from_millis(100));
+    cx.run_until_parked();
+    let settled: std::collections::BTreeMap<String, serde_json::Value> = sent.try_iter()
+        .filter_map(|s| match s { Sent::Attach(p) if p["size_control"] == false => Some((p["terminal"].as_str().unwrap().to_owned(), p["resumed"].clone())), _ => None })
+        .collect();
+    assert_eq!(settled["probe-b"], true, "another space's terminal must not take the size from the window showing it");
+    assert_eq!(settled["probe-a"], false, "the shown space's terminal sets its size");
+    cx.simulate_resize(size(px(1400.0), px(900.0)));
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    view.update_in(cx, |this, window, cx| this.fit_hidden_tabs(window, cx));
+    view.update_in(cx, |this, window, cx| this.fit_hidden_tabs(window, cx));
+    cx.run_until_parked();
+    let dims = view.update(cx, |this, cx| this.terms["b"].view.read(cx).dimensions());
+    assert_eq!(dims, (77, 33), "a settled window must leave other spaces' terminals alone");
+}

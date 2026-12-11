@@ -559,14 +559,14 @@ impl TerminalView {
                     }
                 }).await;
             }
-            let Ok((cols, rows, facts, resumed)) = this.update(cx, |this, _| {
+            let Ok((cols, rows, facts, elsewhere)) = this.update(cx, |this, _| {
                 let mut g = this.grid.borrow_mut();
                 g.ready_to_attach();
                 let cell = device_cell(g.cell, g.scale);
                 let facts = display_update(&mut g.told_display, &vt::theme(), cell).unwrap();
-                (g.fitted.0, g.fitted.1, facts, g.size_control || this.resumed)
+                (g.fitted.0, g.fitted.1, facts, this.resumed)
             }) else { return };
-            let attached = cx.background_executor().spawn(async move { core.attach(&address, cols, rows, facts, resumed) }).await;
+            let attached = cx.background_executor().spawn(async move { core.attach(&address, cols, rows, facts, elsewhere) }).await;
             let Ok(Some(rx)) = this.update(cx, |this, cx| this.attached(attached, (cols, rows), cx)) else {
                 return;
             };
@@ -871,6 +871,12 @@ impl TerminalView {
         }
     }
 
+
+    /// Its core sizes it from the viewers' preferences, so fitting it out of sight takes nothing from another window.
+    pub fn core_sizes(&self) -> bool {
+        let g = self.grid.borrow();
+        g.channel.is_some() && g.size_control
+    }
 
     /// Sizes a terminal that isn't on screen as its pane would be (`AppWindow::fit_hidden_tabs`).
     pub fn fit(&self, cols: u16, rows: u16, cell: Size<Pixels>, scale: f32) {
