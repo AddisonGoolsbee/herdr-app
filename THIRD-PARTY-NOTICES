@@ -2,7 +2,7 @@ Herdr third-party notices
 =========================
 Regenerate with just notices. See licenses/README.md.
 
-Input-SHA256: 409fb1039a52180aa64f22f8d3ed66aa8cff441efaf0f470002f1806d9fef4e6 Cargo.lock
+Input-SHA256: aad7a641e9b5dca9afba10c00912f4c3a05263fb8c6351a9d0c878b516d738d3 Cargo.lock
 Input-SHA256: fa7d9cdddf84ce5095470629a8896f43c692d031e8d9c980c1914075d9b4f60e Cargo.toml
 Input-SHA256: c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4 LICENSE
 Input-SHA256: e58cb0de2dde300bcda769ca993fde2737f42c0274082f038621ab22975a49e2 about.toml
@@ -60,7 +60,7 @@ Input-SHA256: 0838f0ded17ca74e141f90bbf19110d7d7d87962ab86dd036285edffc78a7451 v
 Input-SHA256: 752daf2fb234ca4a1fa372c073fe127f44b7b90fd2529ae44273a64f9d53da7a vendor/gpui-pre-apple/LICENSE-APACHE
 Input-SHA256: f67695a48ef64dc0004eb066e66e4104042baafb15ce0dbb1bca1f048cc65499 vendor/gpui-pre-linux/Cargo.toml
 Input-SHA256: 752daf2fb234ca4a1fa372c073fe127f44b7b90fd2529ae44273a64f9d53da7a vendor/gpui-pre-linux/LICENSE-APACHE
-Input-SHA256: a44a0b76061443a484d3e1b193c62da9669c78c83cf37d24e2bd195e11cd3325 vendor/gpui-pre-macos/Cargo.toml
+Input-SHA256: c65954a6c62bd5f4e86d5c6969a4d8b0f4b0104835cd1cf475d4f6b2efef12fa vendor/gpui-pre-macos/Cargo.toml
 Input-SHA256: 752daf2fb234ca4a1fa372c073fe127f44b7b90fd2529ae44273a64f9d53da7a vendor/gpui-pre-macos/LICENSE-APACHE
 Input-SHA256: b2215d5c02b7ceed263cb19a7fc87e25a4ea904b27e9570bab64888b0b9cf78e vendor/gpui-pre-wgpu/Cargo.toml
 Input-SHA256: 752daf2fb234ca4a1fa372c073fe127f44b7b90fd2529ae44273a64f9d53da7a vendor/gpui-pre-wgpu/LICENSE-APACHE
@@ -2751,7 +2751,7 @@ Apache License 2.0 (Apache-2.0)
 
 ----------------------------------------------------------------------
 Apache License 2.0 (Apache-2.0)
-  herdr-app 0.1.20
+  herdr-app 0.1.21
 
                                  Apache License
                            Version 2.0, January 2004
@@ -2957,7 +2957,7 @@ Apache License 2.0 (Apache-2.0)
 
 ----------------------------------------------------------------------
 Apache License 2.0 (Apache-2.0)
-  herdr-app 0.1.20
+  herdr-app 0.1.21
   codespan-reporting 0.13.1 — https://github.com/brendanzab/codespan
   crypto-primes 0.7.2 — https://github.com/entropyxyz/crypto-primes
   self_cell 1.3.0 — https://github.com/Voultapher/self_cell
@@ -5679,7 +5679,7 @@ limitations under the License.
 
 ----------------------------------------------------------------------
 Apache License 2.0 (Apache-2.0)
-  ecdsa 0.17.0 — https://github.com/RustCrypto/signatures
+  ecdsa 0.17.1 — https://github.com/RustCrypto/signatures
   ed25519 3.0.0 — https://github.com/RustCrypto/signatures
   rfc6979 0.6.0 — https://github.com/RustCrypto/signatures
 
@@ -8396,7 +8396,7 @@ Apache License 2.0 (Apache-2.0)
   der_derive 0.8.0 — https://github.com/RustCrypto/formats
   digest 0.10.7 — https://github.com/RustCrypto/traits
   digest 0.11.3 — https://github.com/RustCrypto/traits
-  elliptic-curve 0.14.1 — https://github.com/RustCrypto/traits
+  elliptic-curve 0.14.3 — https://github.com/RustCrypto/traits
   ghash 0.6.0 — https://github.com/RustCrypto/universal-hashes
   hmac 0.12.1 — https://github.com/RustCrypto/MACs
   hmac 0.13.0 — https://github.com/RustCrypto/MACs
@@ -8407,7 +8407,7 @@ Apache License 2.0 (Apache-2.0)
   md-5 0.11.0 — https://github.com/RustCrypto/hashes
   p256 0.14.0 — https://github.com/RustCrypto/elliptic-curves
   p384 0.14.0 — https://github.com/RustCrypto/elliptic-curves
-  p521 0.14.0 — https://github.com/RustCrypto/elliptic-curves
+  p521 0.14.1 — https://github.com/RustCrypto/elliptic-curves
   pbkdf2 0.12.2 — https://github.com/RustCrypto/password-hashes/tree/master/pbkdf2
   pbkdf2 0.13.0 — https://github.com/RustCrypto/password-hashes
   pem-rfc7468 1.0.0 — https://github.com/RustCrypto/formats
@@ -11986,12 +11986,12 @@ limitations under the License.
 
 ----------------------------------------------------------------------
 Apache License 2.0 (Apache-2.0)
-  herdr-app 0.1.20
-  herdr-app 0.1.20
-  herdr-app 0.1.20
-  herdr-app 0.1.20
-  herdr-app 0.1.20
-  herdr-app 0.1.20
+  herdr-app 0.1.21
+  herdr-app 0.1.21
+  herdr-app 0.1.21
+  herdr-app 0.1.21
+  herdr-app 0.1.21
+  herdr-app 0.1.21
   gpui-pre 0.3.14 — https://github.com/zed-industries/zed
   gpui-pre-apple 0.3.14 — https://github.com/zed-industries/zed
   gpui-pre-linux 0.3.14 — https://github.com/zed-industries/zed
@@ -12239,9 +12239,9 @@ Apache License
 
 ----------------------------------------------------------------------
 Apache License 2.0 (Apache-2.0)
-  herdr-app 0.1.20
-  herdr-app 0.1.20
-  herdr-app 0.1.20
+  herdr-app 0.1.21
+  herdr-app 0.1.21
+  herdr-app 0.1.21
   herdr-shell 0.7.1
   gpui-base 0.11.0 — https://github.com/longbridge/gpui-kit
 
