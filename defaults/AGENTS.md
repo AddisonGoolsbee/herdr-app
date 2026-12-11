@@ -818,9 +818,9 @@ The main ones:
   terminal, or a mod pane; `full: true` makes it span the whole tab's height or width), `pane.close {pane?, undo?}`,
   `pane.zoom {pane?}`, `pane.focus {pane | terminal}`, `pane.go {direction}`,
   `pane.swap {pane?, direction | target}`, `pane.rename {pane?, name}` ("": unnamed
-  again; `panes()[i].name`, kept with its tab), `pane.resize {direction, pane?, px?}` (moves
-  the nearest border along that axis by px, default 40, as a drag would; a keyboard
-  resize mode is a mod that runs it on h/j/k/l), `pane.restore {pane?}`, `pane.minimize {pane?, toggle?}`,
+  again; `panes()[i].name`, kept with its tab), `pane.resize {direction, pane?, px?, shrink?}` (moves
+  the nearest border along that axis by px, default 40, as a drag would; `shrink: true`
+  moves that same border the other way; a keyboard resize mode is a mod that runs it on h/j/k/l), `pane.restore {pane?}`, `pane.minimize {pane?, toggle?}`,
   `pane.text_bigger {pane?}`, `pane.text_smaller {pane?}`, `pane.text_reset {pane?}` (one pane's terminal text in this window, on top of the window's zoom),
   `pane.flag {pane? | terminal?, toggle?}`, `pane.dim {pane? | terminal?, toggle?}`, `pane.undim {pane? | terminal?}`.
   `pane.flag` tints the pane green and gives its own title bar a stronger shade of the same green. It defaults to the focused pane. Pass `toggle: true` to clear an existing flag on that pane.
