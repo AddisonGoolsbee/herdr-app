@@ -179,6 +179,8 @@ features = [
     "NSWorkspace",
     "block2",
     "objc2-core-foundation",
+    # HERDR: NSEvent::CGEvent, to read a scroll's source user data.
+    "objc2-core-graphics",
     # HERDR: from zed #67486 (NSView::displayLinkWithTarget_selector).
     "objc2-quartz-core",
     "objc2-uniform-type-identifiers",
@@ -190,6 +192,8 @@ version = "0.3.2"
 features = [
     "CGDirectDisplay",
     "CGColor",
+    "CGEvent",
+    "CGEventTypes",
     "objc2",
 ]
 default-features = false

@@ -10187,15 +10187,15 @@ export default class Probe extends View {
     }
 
     #[test]
-    fn scrolling_follows_keyboard_focus_until_the_pointer_moves() {
-        in_own_process("scroll_follows_focus");
+    fn focus_scrolls_go_to_the_keyboard_and_pointer_scrolls_under_the_pointer() {
+        in_own_process("focus_scrolls");
     }
 
     #[gpui::test]
-    fn scroll_follows_focus(cx: &mut gpui::TestAppContext) {
+    fn focus_scrolls(cx: &mut gpui::TestAppContext) {
         use crate::model::pane;
         use serde_json::json;
-        if !running_alone("scroll_follows_focus") { return; }
+        if !running_alone("focus_scrolls") { return; }
         let (view, cx) = open_window(cx, "unused", "", json!({
             "id": "context", "type": "block", "content": { "tab": "active" }
         }));
@@ -10217,10 +10217,11 @@ export default class Probe extends View {
         let offsets = |cx: &mut gpui::VisualTestContext| view.update(cx, |this, cx| {
             ["a", "b"].map(|id| this.terms[id].view.read(cx).scroll_metrics().unwrap().offset)
         });
-        let wheel = |cx: &mut gpui::VisualTestContext, position| {
+        let wheel = |cx: &mut gpui::VisualTestContext, source| {
             cx.simulate_event(gpui::ScrollEvent {
-                position,
+                position: a,
                 delta: gpui::ScrollDelta::Lines(gpui::point(0.0, 2.0)),
+                source,
                 ..Default::default()
             });
             cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -10229,20 +10230,18 @@ export default class Probe extends View {
         cx.simulate_mouse_move(a, None, gpui::Modifiers::default());
         cx.simulate_click(a, gpui::Modifiers::default());
         cx.update(|window, cx| window.draw(cx).clear(cx));
-        let start = offsets(cx);
         view.update_in(cx, |this, window, cx| this.run("pane.go", json!({"direction": "right"}), window, cx));
         cx.update(|window, cx| window.draw(cx).clear(cx));
-        wheel(cx, a);
-        let after_go = offsets(cx);
-        assert_eq!(after_go[0], start[0], "the pane under the still pointer stays put");
-        assert!(after_go[1] < start[1], "the pane focused from the keyboard scrolls");
+        let start = offsets(cx);
+        wheel(cx, gpui::ScrollSource::Focus);
+        let focus = offsets(cx);
+        assert_eq!(focus[0], start[0], "a focus scroll leaves the pane under the pointer");
+        assert!(focus[1] < start[1], "a focus scroll moves the pane with the keyboard");
 
-        let moved = a + gpui::point(gpui::px(3.0), gpui::px(0.0));
-        cx.simulate_mouse_move(moved, None, gpui::Modifiers::default());
-        wheel(cx, moved);
-        let after_move = offsets(cx);
-        assert!(after_move[0] < after_go[0], "once the pointer moves, the pane under it scrolls");
-        assert_eq!(after_move[1], after_go[1]);
+        wheel(cx, gpui::ScrollSource::Pointer);
+        let pointer = offsets(cx);
+        assert!(pointer[0] < focus[0], "a pointer scroll moves the pane under the pointer");
+        assert_eq!(pointer[1], focus[1]);
     }
 
     include!("window/drag_tests.rs");

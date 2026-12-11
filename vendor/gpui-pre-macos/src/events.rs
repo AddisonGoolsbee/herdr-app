@@ -2,7 +2,7 @@ use gpui::{
     Capslock, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton,
     MouseDownEvent, MouseExitEvent, MouseMoveEvent, MousePressureEvent, MouseUpEvent,
     NavigationDirection, PinchEvent, Pixels, PlatformInput, PressureStage, ScrollDelta,
-    ScrollEvent, ScrollSource, TouchPhase, point, px,
+    FOCUS_SCROLL, ScrollEvent, ScrollSource, TouchPhase, point, px,
 };
 
 use crate::{
@@ -13,6 +13,7 @@ use crate::{
 use core_foundation::data::{CFDataGetBytePtr, CFDataRef};
 use core_graphics::event::CGKeyCode;
 use objc2::{msg_send, runtime::AnyObject};
+use objc2_core_graphics::{CGEvent, CGEventField};
 use objc2_app_kit::{
     NSDeleteFunctionKey, NSDownArrowFunctionKey, NSEndFunctionKey, NSEvent, NSEventModifierFlags,
     NSEventPhase, NSEventType, NSF1FunctionKey, NSF2FunctionKey, NSF3FunctionKey, NSF4FunctionKey,
@@ -363,7 +364,13 @@ pub(crate) unsafe fn platform_input_from_native(
                     delta,
                     touch_phase: phase,
                     modifiers: read_modifiers(native_event),
-                    source: ScrollSource::Pointer,
+                    source: if native_event.CGEvent().is_some_and(|e| {
+                        CGEvent::integer_value_field(Some(&e), CGEventField::EventSourceUserData) == FOCUS_SCROLL
+                    }) {
+                        ScrollSource::Focus
+                    } else {
+                        ScrollSource::Pointer
+                    },
                 })
             }),
             NSEventType::LeftMouseDragged

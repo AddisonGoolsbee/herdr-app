@@ -552,7 +552,15 @@ pub enum ScrollSource {
     /// A pan of a finger on a touchscreen, recognized by GPUI, including the
     /// momentum GPUI synthesizes after the finger lifts.
     Touch,
+    /// HERDR: A scroll a program posted for whatever has the keyboard, not
+    /// what is under the pointer, by setting [`FOCUS_SCROLL`] as its event
+    /// source user data.
+    Focus,
 }
+
+/// HERDR: The event source user data (`kCGEventSourceUserData`) that marks a
+/// posted scroll as [`ScrollSource::Focus`]: "focus" in ASCII.
+pub const FOCUS_SCROLL: i64 = 0x666f637573;
 
 impl Sealed for ScrollEvent {}
 impl InputEvent for ScrollEvent {
