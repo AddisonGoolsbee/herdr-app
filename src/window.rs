@@ -9905,6 +9905,30 @@ export default class Probe extends View {
         in_own_process("pane_dim_flag");
     }
 
+    #[test]
+    fn pane_marks_survive_a_restart() {
+        in_own_process("pane_marks_restart");
+    }
+
+    #[gpui::test]
+    fn pane_marks_restart(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("pane_marks_restart") { return; }
+        let mut app = cx.clone();
+        let (view, a) = open_window(cx, "unused", "", json!({"id":"context","type":"block","content":{"tab":"active"}}));
+        view.update_in(a, |this, window, cx| {
+            this.model.add_space("one", "one", "/", super::Tab::new("tab", "", "p1", "t1"));
+            this.model.add_space("two", "two", "/", super::Tab::new("tab", "", "p2", "t2"));
+            this.sync(window, cx);
+            this.run("pane.flag", json!({"terminal": "t1"}), window, cx);
+            this.run("pane.dim", json!({"terminal": "t2"}), window, cx);
+        });
+        app.update(super::pane_flags::forget);
+        let home = crate::mods::app_dir();
+        let (_, b) = app.add_window_view(|window, cx| super::AppWindow::with_file_events(crate::hc::offline(), "2".into(), Some(crate::files::FileEvents::for_test(home)), window, cx));
+        assert!(b.update(|_, cx| super::pane_flags::contains("t1", cx) && super::pane_flags::dimmed("t2", cx)));
+    }
+
     #[gpui::test]
     fn pane_dim_flag(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
