@@ -311,6 +311,15 @@ Flag the focused or specified pane green. With toggle true, clear it if already 
 | `terminal` | no |
 | `toggle` | no |
 
+## `pane.flash`
+
+Draw a green border around the focused or specified pane for 0.6 s, to show where something landed.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+| `terminal` | no |
+
 ## `pane.dim`
 
 Dim the focused or specified pane while it waits a long time on someone else. A flagged pane stays flagged. With toggle true, undim it if already dimmed. Clicks and keys leave it dimmed.

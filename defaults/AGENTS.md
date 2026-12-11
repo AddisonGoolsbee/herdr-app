@@ -830,6 +830,7 @@ The main ones:
   dimmed, normal or flagged: flagging a dimmed pane replaces the dim, and dimming a flagged pane does nothing.
   Clicking or typing in a dimmed pane leaves it dimmed; only `pane.undim` or a flag clears it. Mods read `dimmed` on panes(), and on
   spaces() when every terminal pane of the space is dimmed. Dims share the flags' scope and lifetime.
+  `pane.flash {pane? | terminal?}` draws a green border around the pane for 0.6 s in every window showing it, to show where something landed.
   `pane.zoom` also makes the pane its tab's focused one (the tab isn't
   selected); on the zoomed pane it unzooms and focus stays. A tab with one
   pane doesn't zoom, and a zoom ends when its tab is back to one pane.

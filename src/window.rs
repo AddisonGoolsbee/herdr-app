@@ -45,6 +45,10 @@ fn pane_dim_shade() -> Div {
     div().absolute().inset_0().bg(rgba(0x0000008c))
 }
 
+fn pane_flash_border() -> Div {
+    div().absolute().inset_0().border_4().border_color(rgb(0x22c55e))
+}
+
 // The three native buttons plus their trailing breathing room (also used by the tabs mod).
 const TRAFFIC_LIGHT_WIDTH: f32 = 64.0;
 
@@ -4054,7 +4058,7 @@ impl AppWindow {
                 self.agent = self.model.address_of(&p);
                 self.swapped.remove(&p);
             }
-            "pane.flag" | "pane.dim" | "pane.undim" => {
+            "pane.flag" | "pane.dim" | "pane.undim" | "pane.flash" => {
                 let chrome = Self::arg(a, "pane").is_none()
                     .then(|| Self::arg(a, "terminal"))
                     .flatten()
@@ -4071,6 +4075,7 @@ impl AppWindow {
                 match name {
                     "pane.flag" => pane_flags::set(&key, !toggle || !pane_flags::contains(&key, cx), cx),
                     "pane.dim" => pane_flags::dim(&key, !toggle || !pane_flags::dimmed(&key, cx), cx),
+                    "pane.flash" => pane_flags::flash(&key, cx),
                     _ => pane_flags::dim(&key, false, cx),
                 }
                 return;
@@ -5657,7 +5662,8 @@ impl AppWindow {
         });
         let dimmed = pane_flags::dimmed(pane_flags::key(n), cx);
         let flag = flagged.then(pane_flag_tint).or_else(|| dimmed.then(pane_dim_shade));
-        let el = el.children(self.render_floats(n, cx)).children(self.pane_bar(&n.id, row)).children(flag);
+        let flash = pane_flags::flashing(pane_flags::key(n), cx).then(pane_flash_border);
+        let el = el.children(self.render_floats(n, cx)).children(self.pane_bar(&n.id, row)).children(flag).children(flash);
         match own_cover {
             Some(cover) => cover.wrap(el),
             None => el.into_any_element(),
@@ -9898,6 +9904,12 @@ export default class Probe extends View {
         let result = second.update_in(b, |this, window, cx| this.run_as("terminal.type", json!({"terminal": "t1", "text": "hi"}), false, window, cx));
         assert!(result.get("error").is_none(), "terminal.type: {result}");
         assert!(!first.update(a, |_, cx| super::pane_flags::contains("t1", cx)), "terminal.type clears the flag");
+
+        first.update_in(a, |this, window, cx| this.run("pane.flash", json!({"terminal": "t1"}), window, cx));
+        assert!(second.update(b, |_, cx| super::pane_flags::flashing("t1", cx)), "a flash shows in every window");
+        a.executor().advance_clock(std::time::Duration::from_millis(700));
+        a.run_until_parked();
+        assert!(!second.update(b, |_, cx| super::pane_flags::flashing("t1", cx)), "a flash ends by itself");
     }
 
     #[test]

@@ -65,6 +65,7 @@ pub const COMMANDS: &[Command] = &[
     cmd("pane.rename", &[opt("pane"), opt("name")], "Name a pane (default: the focused one; asks the person when no name; an empty name: unnamed again)."),
     cmd("pane.focus", &[opt("pane"), opt("terminal")], "Focus a pane (or the pane showing a terminal)."),
     cmd("pane.flag", &[opt("pane"), opt("terminal"), opt("toggle")], "Flag the focused or specified pane green. With toggle true, clear it if already flagged."),
+    cmd("pane.flash", &[opt("pane"), opt("terminal")], "Draw a green border around the focused or specified pane for 0.6 s, to show where something landed."),
     cmd("pane.dim", &[opt("pane"), opt("terminal"), opt("toggle")], "Dim the focused or specified pane while it waits a long time on someone else. A flagged pane stays flagged. With toggle true, undim it if already dimmed. Clicks and keys leave it dimmed."),
     cmd("pane.undim", &[opt("pane"), opt("terminal")], "Undim the focused or specified pane."),
     cmd("pane.go", &[req("direction")], "Focus the pane or focusable mod to the \"left\", \"right\", \"up\" or \"down\"."),
