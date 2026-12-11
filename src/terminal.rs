@@ -228,6 +228,9 @@ pub struct TerminalView {
     grid: Rc<RefCell<Grid>>,
     focus: FocusHandle,
     was_focused: bool,
+    /// Where the pointer was when this terminal took the keyboard. Until it
+    /// moves, scrolls aimed at other panes come here.
+    focused_pointer: Option<Point<Pixels>>,
     /// Focused in the active window when last drawn: its output keeps the fast clock.
     watched: bool,
     focus_seen: bool,
@@ -471,6 +474,7 @@ impl TerminalView {
             })),
             focus: cx.focus_handle(),
             was_focused: false,
+            focused_pointer: None,
             watched: false,
             frames,
             focus_seen: false,
@@ -862,6 +866,7 @@ impl TerminalView {
         self.watched = false;
         self.focus_seen = true;
         self.pending_focus = false;
+        self.focused_pointer = None;
         if self.was_focused {
             self.was_focused = false;
             let g = self.grid.borrow();
@@ -3378,6 +3383,7 @@ impl TerminalView {
         let focus_seen = std::mem::replace(&mut self.focus_seen, true);
         if focused != self.was_focused {
             self.was_focused = focused;
+            self.focused_pointer = focused.then(|| window.mouse_position());
             let g = self.grid.borrow();
             // Restoring the window's focus handle is passive.
             if focus_seen || !g.size_control {
@@ -3402,6 +3408,7 @@ impl TerminalView {
         let grid_paint = self.grid.clone();
         let fit_view = cx.entity().downgrade();
         let selection_view = fit_view.clone();
+        let scroll_view = fit_view.clone();
         let (input_focus, input_view) = (self.focus.clone(), cx.entity());
         let ended = self.ended.clone().or_else(|| self.lost.then(|| "reconnecting to core…".to_owned()));
         let search_input = self.search_open.then(|| self.search_input.clone()).flatten();
@@ -3610,6 +3617,15 @@ impl TerminalView {
                                         this.selection_scroll = None;
                                         this.finish_selection(Some(ev.position), cx);
                                         cx.stop_propagation();
+                                    }
+                                });
+                            }
+                        });
+                        window.on_mouse_event(move |ev: &ScrollEvent, phase, window, cx| {
+                            if phase == DispatchPhase::Capture && !bounds.contains(&ev.position) {
+                                let _ = scroll_view.update(cx, |this, cx| {
+                                    if this.focused_pointer == Some(ev.position) && this.owns_keyboard_focus(window, cx) {
+                                        this.scroll(&ScrollEvent { position: bounds.center(), ..ev.clone() }, window, cx);
                                     }
                                 });
                             }

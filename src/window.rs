@@ -10186,6 +10186,65 @@ export default class Probe extends View {
         });
     }
 
+    #[test]
+    fn scrolling_follows_keyboard_focus_until_the_pointer_moves() {
+        in_own_process("scroll_follows_focus");
+    }
+
+    #[gpui::test]
+    fn scroll_follows_focus(cx: &mut gpui::TestAppContext) {
+        use crate::model::pane;
+        use serde_json::json;
+        if !running_alone("scroll_follows_focus") { return; }
+        let (view, cx) = open_window(cx, "unused", "", json!({
+            "id": "context", "type": "block", "content": { "tab": "active" }
+        }));
+        let mut tab = super::Tab::new("tab", "", "a", "term-a");
+        tab.root.split("a", super::Axis::Row, pane("b", "term-b"), "row".into());
+        tab.focus("a");
+        view.update_in(cx, |this, window, cx| {
+            this.model.add_space("space", "test", "/", tab);
+            this.sync(window, cx);
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let history: String = (0..200).map(|i| format!("line {i}\r\n")).collect();
+        let a = view.update(cx, |this, cx| {
+            for id in ["a", "b"] {
+                this.terms[id].view.update(cx, |t, cx| t.ingest_test_output(history.as_bytes(), cx));
+            }
+            this.bounds.borrow()["a"].center()
+        });
+        let offsets = |cx: &mut gpui::VisualTestContext| view.update(cx, |this, cx| {
+            ["a", "b"].map(|id| this.terms[id].view.read(cx).scroll_metrics().unwrap().offset)
+        });
+        let wheel = |cx: &mut gpui::VisualTestContext, position| {
+            cx.simulate_event(gpui::ScrollEvent {
+                position,
+                delta: gpui::ScrollDelta::Lines(gpui::point(0.0, 2.0)),
+                ..Default::default()
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        };
+
+        cx.simulate_mouse_move(a, None, gpui::Modifiers::default());
+        cx.simulate_click(a, gpui::Modifiers::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let start = offsets(cx);
+        view.update_in(cx, |this, window, cx| this.run("pane.go", json!({"direction": "right"}), window, cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        wheel(cx, a);
+        let after_go = offsets(cx);
+        assert_eq!(after_go[0], start[0], "the pane under the still pointer stays put");
+        assert!(after_go[1] < start[1], "the pane focused from the keyboard scrolls");
+
+        let moved = a + gpui::point(gpui::px(3.0), gpui::px(0.0));
+        cx.simulate_mouse_move(moved, None, gpui::Modifiers::default());
+        wheel(cx, moved);
+        let after_move = offsets(cx);
+        assert!(after_move[0] < after_go[0], "once the pointer moves, the pane under it scrolls");
+        assert_eq!(after_move[1], after_go[1]);
+    }
+
     include!("window/drag_tests.rs");
 
     /// The whole path, in a real window: a layout names the toast mod, a
