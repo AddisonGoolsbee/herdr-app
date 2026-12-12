@@ -766,6 +766,12 @@ Minimize the window.
 
 No arguments.
 
+## `window.focus`
+
+Bring the window to the front and focus it, bringing Herdr forward if another app is in front.
+
+No arguments.
+
 ## `window.maximize`
 
 Maximize the window, or back.

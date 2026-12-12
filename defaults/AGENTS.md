@@ -953,7 +953,7 @@ The main ones:
   machines, and outbound-only members under Other devices. Those devices stay
   out of the sidebar and machine pickers. When an SSH entry shadows a herd
   member, Switch to herd removes only the SSH entry.
-- Window: `window.new` (another window: replies `{ "window": "<id>" }`), `window.minimize`,
+- Window: `window.new` (another window: replies `{ "window": "<id>" }`), `window.focus` (bring this window and Herdr to the front), `window.minimize`,
   `window.maximize` (or back), `window.close`.
 - macOS: `app.quit`, `app.hide`, `app.hide_others`, `app.show_all`.
 

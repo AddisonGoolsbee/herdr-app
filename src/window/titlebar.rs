@@ -212,6 +212,10 @@ impl AppWindow {
             "window.new" => self.new_window(window, cx),
             "window.close" if self.should_close(window, cx) => window.remove_window(),
             "window.minimize" => window.minimize_window(),
+            "window.focus" => {
+                cx.activate(true);
+                window.activate_window();
+            }
             #[cfg(windows)]
             "window.maximize" => win::toggle_maximize(window),
             #[cfg(not(windows))]
