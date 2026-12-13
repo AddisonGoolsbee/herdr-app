@@ -551,7 +551,14 @@ pub enum Request {
     SetWindowTitle(Option<String>),
     /// The app icon's badge (the Dock on macOS); `None` clears it.
     SetBadge(Option<String>),
+    /// A native notification a mod posts (alert.rs); the same tag replaces it.
+    SystemNotify(gpui::SystemNotification),
+    /// Takes down the notification with this system tag (alert.rs).
+    WithdrawSystemNotification(String),
+    /// Every copy re-renders.
     Refresh,
+    /// Copies whose reads changed re-render (`snapshot_changed`).
+    Changed,
     /// From `herdr-app do` / `herdr-app status` (control.rs); answer on `reply`.
     Control { cmd: Value, reply: std::sync::mpsc::Sender<Value> },
 }
@@ -579,11 +586,19 @@ pub fn shared(key: &str) -> Option<Value> {
     with_shared(|s| s.values.get(key).cloned())
 }
 
-/// Sets a value every mod can read (persisted in shared.json); mods re-render.
+/// Sets a value every mod can read (persisted in shared.json); the copies that read it re-render.
 pub fn set_shared(key: String, value: Value) {
+    let read_key = shared_key(&key);
     if with_shared(|s| s.set(key, value)) {
-        refresh_all();
+        SHARED_REVISIONS.with_borrow_mut(|r| *r.entry(read_key).or_default() += 1);
+        for (_, tx) in windows().iter() {
+            let _ = tx.try_send(Request::Changed);
+        }
     }
+}
+
+fn shared_key(key: &str) -> String {
+    format!("shared\u{0}{key}")
 }
 
 fn with_shared<R>(f: impl FnOnce(&mut SharedStore) -> R) -> R {
@@ -704,6 +719,8 @@ pub fn refresh_all() {
 
 thread_local! {
     static SHARED: RefCell<Option<SharedStore>> = const { RefCell::new(None) };
+    /// How often each shared value has changed, by `shared\0<key>`; every window reads the same values.
+    static SHARED_REVISIONS: RefCell<HashMap<String, u64>> = RefCell::new(HashMap::new());
     static COPY_SEQ: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static OVERLAY_SEQ: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
@@ -734,17 +751,19 @@ impl Default for Snapshot {
 }
 
 #[derive(Default)]
-struct LiveReads(HashMap<&'static str, u64>);
+struct LiveReads(HashMap<String, u64>);
 
 impl LiveReads {
-    fn record(&mut self, key: &'static str, revisions: &HashMap<&'static str, u64>) {
-        self.0.entry(key).or_insert_with(|| revisions.get(key).copied().unwrap_or(0));
+    fn record(&mut self, key: &str, revision: impl Fn(&str) -> u64) {
+        if !self.0.contains_key(key) {
+            self.0.insert(key.to_owned(), revision(key));
+        }
     }
 
-    fn changed(&mut self, revisions: &HashMap<&'static str, u64>) -> bool {
+    fn changed(&mut self, revision: impl Fn(&str) -> u64) -> bool {
         let mut changed = false;
         for (key, seen) in &mut self.0 {
-            let revision = revisions.get(key).copied().unwrap_or(0);
+            let revision = revision(key);
             changed |= *seen != revision;
             *seen = revision;
         }
@@ -958,8 +977,22 @@ impl Host {
         })
     }
 
+    /// How often `key` has changed: a snapshot key, or `shared\0<key>`.
+    fn revision(&self, key: &str) -> u64 {
+        if key.starts_with("shared\0") {
+            SHARED_REVISIONS.with_borrow(|r| r.get(key).copied())
+        } else {
+            self.revisions.borrow().get(key).copied()
+        }
+        .unwrap_or(0)
+    }
+
+    fn record(&self, reads: &RefCell<LiveReads>, key: &str) {
+        reads.borrow_mut().record(key, |k| self.revision(k));
+    }
+
     fn read(&self, reads: &RefCell<LiveReads>, key: &'static str, f: impl FnOnce(&Snapshot) -> &Value) -> HostValue {
-        reads.borrow_mut().record(key, &self.revisions.borrow());
+        self.record(reads, key);
         let snapshot = self.snapshot.borrow();
         if key != "panes" {
             return to_host(f(&snapshot));
@@ -1018,7 +1051,7 @@ impl Host {
 
     /// Reads in callbacks and child views count too: keep their dependencies until the copy unloads.
     pub fn snapshot_changed(&self, copy: u64) -> bool {
-        self.live_reads.borrow().get(&copy).and_then(Weak::upgrade).is_some_and(|reads| reads.borrow_mut().changed(&self.revisions.borrow()))
+        self.live_reads.borrow().get(&copy).and_then(Weak::upgrade).is_some_and(|reads| reads.borrow_mut().changed(|k| self.revision(k)))
     }
 
     /// Delivers `command` to every shown copy of `mod`. Returns whether any listens.
@@ -1401,6 +1434,9 @@ fn module(host: Rc<Host>, inst: Instance, copy: u64) -> HostModule {
     let (cmd_tx, commands) = async_channel::unbounded::<String>();
     host.commands.borrow_mut().retain(|(_, _, tx)| !tx.is_closed());
     host.commands.borrow_mut().push((copy, inst.name.clone(), cmd_tx));
+    let clicks = std::cell::OnceCell::new();
+    let click_mod = inst.name.clone();
+    let (notify_as, withdraw_as) = (inst.name.clone(), inst.name.clone());
     let module = HostModule::new("herdr")
         .async_function("exec", |a| {
             let command = a.string(0)?.to_owned();
@@ -1597,6 +1633,26 @@ fn module(host: Rc<Host>, inst: Instance, copy: u64) -> HostModule {
         .function("focused", reader(host.clone(), reads.clone(), "focused", |s| &s.focused))
         .function("layout", reader(host.clone(), reads.clone(), "layout", |s| &s.layout))
         .function("layoutOptions", reader(host.clone(), reads.clone(), "layoutOptions", |s| &s.layout_options))
+        .function("systemNotify", {
+            let host = host.clone();
+            move |a| {
+                let n = from_host(a.value(0)?);
+                let field = |k: &str| n.get(k).and_then(Value::as_str).unwrap_or_default().to_owned();
+                let (tag, title) = (field("tag"), field("title"));
+                if tag.is_empty() || title.is_empty() {
+                    return Err(HostError::new("systemNotify needs { tag, title }"));
+                }
+                host.request(Request::SystemNotify(crate::alert::notification(&notify_as, &tag, title, field("body"))));
+                Ok(HostValue::Null)
+            }
+        })
+        .function("withdrawSystemNotification", {
+            let host = host.clone();
+            move |a| {
+                host.request(Request::WithdrawSystemNotification(crate::alert::system_tag(&withdraw_as, a.string(0)?)));
+                Ok(HostValue::Null)
+            }
+        })
         .function("layouts", |_| Ok(to_host(&json!(crate::window::layout_names()))))
         .function("commands", |_| {
             let list: Vec<Value> = crate::commands::COMMANDS
@@ -1655,9 +1711,17 @@ fn module(host: Rc<Host>, inst: Instance, copy: u64) -> HostModule {
             move |_| Ok(float.as_ref().map_or(HostValue::Null, |id| host.read(&reads, "floats", |s| s.floats.get(id).unwrap_or(&Value::Null))))
         })
         .function("props", move |_| Ok(to_host(&props)))
-        .function("shared", |a| {
-            let k = a.string(0)?;
-            Ok(with_shared(|s| s.values.get(k).map(to_host).unwrap_or(HostValue::Null)))
+        .function("shared", {
+            let reads = reads.clone();
+            let host = host.clone();
+            move |a| {
+                let k = a.string(0)?;
+                if k == "herd.enabled" {
+                    return Ok(HostValue::Bool(std::env::var_os("HERDR_HERD").is_some_and(|v| v == "1")));
+                }
+                host.record(&reads, &shared_key(k));
+                Ok(with_shared(|s| s.values.get(k).map(to_host).unwrap_or(HostValue::Null)))
+            }
         })
         .function("setShared", |a| {
             set_shared(a.string(0)?.to_owned(), from_host(a.value(1)?));
@@ -1683,6 +1747,13 @@ fn module(host: Rc<Host>, inst: Instance, copy: u64) -> HostModule {
         .async_function("nextCommand", move |_| {
             let rx = commands.clone();
             Ok(async move { rx.recv().await.map(HostValue::Str).map_err(|_| HostError::new("herdr-app is shutting down")) })
+        })
+        .async_function("nextSystemNotificationClick", move |_| {
+            let rx = clicks.get_or_init(|| crate::alert::listen(&click_mod)).clone();
+            Ok(async move {
+                let tag = rx.recv().await.map_err(|_| HostError::new("herdr-app is shutting down"))?;
+                Ok(HostObject::new().field("tag", tag).into())
+            })
         });
     if settings_frame {
         module
@@ -2190,24 +2261,59 @@ mod tests {
 
     #[test]
     fn live_reads_ignore_unread_inputs_and_keep_pending_changes() {
+        let at = |r: &HashMap<&'static str, u64>| {
+            let r = r.clone();
+            move |k: &str| r.get(k).copied().unwrap_or(0)
+        };
         let mut revisions = HashMap::new();
         let mut list = LiveReads::default();
         let mut chrome = LiveReads::default();
-        list.record("agents", &revisions);
-        chrome.record("layout", &revisions);
+        list.record("agents", at(&revisions));
+        chrome.record("layout", at(&revisions));
         revisions.insert("terminals", 1);
-        assert!(!list.changed(&revisions));
-        assert!(!chrome.changed(&revisions));
+        assert!(!list.changed(at(&revisions)));
+        assert!(!chrome.changed(at(&revisions)));
         revisions.insert("agents", 1);
         // A callback reading the new snapshot must not swallow a pending redraw.
-        list.record("agents", &revisions);
-        assert!(list.changed(&revisions));
-        assert!(!chrome.changed(&revisions));
-        assert!(!list.changed(&revisions));
+        list.record("agents", at(&revisions));
+        assert!(list.changed(at(&revisions)));
+        assert!(!chrome.changed(at(&revisions)));
+        assert!(!list.changed(at(&revisions)));
         // Dependencies first read by a child or a callback remain subscribed.
-        list.record("focused", &revisions);
+        list.record("focused", at(&revisions));
         revisions.insert("focused", 1);
-        assert!(list.changed(&revisions));
+        assert!(list.changed(at(&revisions)));
+    }
+
+    #[test]
+    fn a_shared_value_redraws_only_the_copies_that_read_it() {
+        let root = if cfg!(target_os = "linux") { crate::test_tmp() } else { std::env::temp_dir() };
+        let dir = root.join(format!("herdr-shared-reads-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_file(dir.join("shared.json"));
+        let shared_path = dir.join("shared.json");
+        std::thread::spawn(move || {
+            SHARED.with_borrow_mut(|s| *s = Some(SharedStore::load(shared_path)));
+            let host = Host::detached();
+            let (theme, list) = (Rc::new(RefCell::new(LiveReads::default())), Rc::new(RefCell::new(LiveReads::default())));
+            host.live_reads.borrow_mut().insert(1, Rc::downgrade(&theme));
+            host.live_reads.borrow_mut().insert(2, Rc::downgrade(&list));
+            host.record(&theme, &shared_key("test.theme"));
+            host.record(&list, &shared_key("test.sort"));
+            set_shared("test.theme".into(), json!("light"));
+            set_shared("test.sort".into(), json!("size"));
+            assert!(host.snapshot_changed(1) && host.snapshot_changed(2));
+            set_shared("test.sort".into(), json!("name"));
+            assert!(!host.snapshot_changed(1), "a key it never read");
+            assert!(host.snapshot_changed(2));
+            set_shared("test.sort".into(), json!("name"));
+            assert!(!host.snapshot_changed(2), "the same value is no change");
+            set_shared("test.theme".into(), json!("dark"));
+            assert!(host.snapshot_changed(1));
+            assert!(!host.snapshot_changed(2));
+            finish_shared();
+        }).join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
