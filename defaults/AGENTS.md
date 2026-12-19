@@ -813,7 +813,7 @@ The main ones:
   space shown, the new space is shown), for work the person looks at later;
   such tabs go last in their space, in the order made. `focus` is a boolean.
 - Panes: `pane.split {direction: "right" | "down", pane?, argv? | mod?, props?}` (a new
-  terminal, or a mod pane; `full: true` makes it span the whole tab's height or width), `pane.close {pane?, undo?}`,
+  terminal, or a mod pane; `full: true` makes it span the whole tab's height or width; a terminal takes focus unless `focus: false`), `pane.close {pane?, undo?}`,
   `pane.zoom {pane?}`, `pane.focus {pane | terminal}`, `pane.go {direction}`,
   `pane.swap {pane?, direction | target}`, `pane.rename {pane?, name}` ("": unnamed
   again; `panes()[i].name`, kept with its tab), `pane.resize {direction, pane?, px?, shrink?}` (moves

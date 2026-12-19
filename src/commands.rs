@@ -39,7 +39,7 @@ pub const COMMANDS: &[Command] = &[
     cmd("tab.close", &[opt("id"), opt("confirmed")], "Close a tab and end its terminals."),
     cmd("tab.rename", &[opt("id"), opt("name")], "Rename a tab (asks the person when no name; an empty name: called by its number again)."),
     cmd("tab.move", &[opt("id"), opt("index"), opt("by")], "Move a tab (the active one if no id) to a position in its space (1 = first), or `by` places left (-) or right (+), wrapping."),
-    cmd("pane.split", &[req("direction"), opt("pane"), opt("argv"), opt("mod"), opt("props"), opt("full")], "Split a pane (default: the focused one) \"right\" or \"down\" with a new terminal, or with a mod (`mod`, its `props`) beside it. With full true the new pane spans the whole tab's height (right) or width (down)."),
+    cmd("pane.split", &[req("direction"), opt("pane"), opt("argv"), opt("mod"), opt("props"), opt("full"), opt("focus")], "Split a pane (default: the focused one) \"right\" or \"down\" with a new terminal, or with a mod (`mod`, its `props`) beside it. With full true the new pane spans the whole tab's height (right) or width (down). A new terminal takes focus unless focus is false."),
     cmd("pane.close", &[opt("pane"), opt("undo")], "Close a pane. User closes can be undone for one minute; scripts opt in with undo: true."),
     cmd("pane.reopen", &[opt("ticket")], "Reopen the most recently closed pane across all windows."),
     cmd("pane.end", &[opt("pane")], "Close a pane and end its terminal immediately."),

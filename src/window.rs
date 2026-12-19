@@ -3430,7 +3430,7 @@ impl AppWindow {
         address.and_then(|a| a.split_once('/').map(|(m, _)| m.to_owned())).or_else(|| self.machine_of(space))
     }
 
-    fn prepare_split(&mut self, pane: Option<String>, axis: Axis, full: bool, argv: Option<Vec<String>>, folder: Option<String>, window: &Window) -> Result<TerminalLaunch, String> {
+    fn prepare_split(&mut self, pane: Option<String>, axis: Axis, full: bool, argv: Option<Vec<String>>, folder: Option<String>, focus: bool, window: &Window) -> Result<TerminalLaunch, String> {
         let target = pane.or_else(|| self.model.focused_pane()).ok_or("no pane to split")?;
         let (Some(p), Some(c)) = (self.model.space_of(&target), self.model.tab_of(&target)) else { return Err(format!("no pane {target:?}")) };
         let (space, ctx, fallback) = (p.id.clone(), c.id.clone(), p.folder.clone());
@@ -3447,7 +3447,7 @@ impl AppWindow {
             .and_then(|_| self.initial_size(&root, &new, window));
         Ok(TerminalLaunch {
             target: LaunchTarget::Split { target: at, axis },
-            machine: on, space, tab: ctx, pane: new, focus: true, argv, cwd, follow, size,
+            machine: on, space, tab: ctx, pane: new, focus, argv, cwd, follow, size,
         })
     }
 
@@ -3853,14 +3853,14 @@ impl AppWindow {
                 }
             }
             "pane.split" if Self::arg(args, "mod").is_none() => {
-                self.prepare_split(Self::owned(args, "pane"), Self::split_axis(args)?, args.get("full").and_then(Value::as_bool).unwrap_or(false), Self::argv(args), None, window)?
+                self.prepare_split(Self::owned(args, "pane"), Self::split_axis(args)?, args.get("full").and_then(Value::as_bool).unwrap_or(false), Self::argv(args), None, args.get("focus").and_then(Value::as_bool).unwrap_or(true), window)?
             }
             "terminal.open" => {
                 let folder = Self::owned(args, "folder");
                 let argv = Self::argv(args);
                 match Self::arg(args, "place").unwrap_or("tab") {
-                    "right" => self.prepare_split(None, Axis::Row, false, argv, folder, window)?,
-                    "down" => self.prepare_split(None, Axis::Column, false, argv, folder, window)?,
+                    "right" => self.prepare_split(None, Axis::Row, false, argv, folder, true, window)?,
+                    "down" => self.prepare_split(None, Axis::Column, false, argv, folder, true, window)?,
                     _ => {
                         let title = Self::arg(args, "name")
                             .or_else(|| argv.as_ref()?.first().map(|p| p.rsplit('/').next().unwrap_or(p)))
@@ -9203,6 +9203,7 @@ export default class extends View {
             match request.pointer("/params/argv/0").and_then(serde_json::Value::as_str) {
                 Some("split") => Some(Ok(json!({"address":"t-split"}))),
                 Some("stale") => Some(Ok(json!({"address":"t-stale"}))),
+                Some("quiet") => Some(Ok(json!({"address":"t-quiet"}))),
                 Some("timeout") => Some(Err(json!({"kind":"unavailable","message":"no reply from core"}))),
                 _ => Some(Err(json!({"kind":"spawn_failed","message":"program refused to start"}))),
             }
@@ -9246,6 +9247,17 @@ export default class extends View {
         });
         cx.run_until_parked();
         assert_eq!(stale.try_recv().unwrap()["error"], "the target pane changed during launch");
+
+        let (quiet, focused) = view.update_in(cx, |this, window, cx| {
+            let focused = this.model.focused_pane().unwrap();
+            (launch(this, "pane.split", json!({"pane":focused,"direction":"right","focus":false,"argv":["quiet"]}), window, cx), focused)
+        });
+        cx.run_until_parked();
+        assert_eq!(quiet.try_recv().unwrap()["terminal"], "t-quiet");
+        view.update_in(cx, |this, _, _| {
+            assert!(this.model.pane_of("t-quiet").is_some());
+            assert_eq!(this.model.focused_pane(), Some(focused), "focus: false keeps the split pane focused");
+        });
 
         for (program, error) in [("error", "program refused to start"), ("timeout", "no reply from core")] {
             let reply = view.update_in(cx, |this, window, cx| {
