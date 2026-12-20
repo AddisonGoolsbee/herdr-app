@@ -486,6 +486,8 @@ export interface OverlaySpec {
   modal?: boolean;
   /** "none": no border, rounded corners, shadow or background around it; the mod draws its own. */
   frame?: "none";
+  /** Corner radius in px (default 8). terminal.peek uses the layout's pane radius. */
+  radius?: number;
   /** "close": Esc closes it even while one of its terminals has the keyboard. */
   escape?: "close";
   /** A window's name: it remembers where it was dropped and opens there next time; opening the

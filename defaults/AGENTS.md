@@ -1485,7 +1485,9 @@ All of it is in `herdr.d.ts`. In short:
 - Overlays: `openOverlay({ mod, props, kind: "dialog" | "popup" | "window", width, height, at, frame })`
   returns an id; the mod gets `props().overlay` and closes itself with
   `closeOverlay(id)`; Esc closes the top dialog or popup. `frame: "none"`
-  drops Herdr's border, corners and shadow so the mod draws its own.
+  drops Herdr's border, corners and shadow so the mod draws its own; `radius`
+  sets the corner radius (default 8). A terminal peek takes the layout's pane
+  header height and radius.
   `notify({ title, body, level, icon, timeout })` posts a notification using the
   delivery selected in Settings > Alerts. In-app delivery uses the layout's toast mod.
 - Windows (`kind: "window"`): stay open until closed, over the layout and

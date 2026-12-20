@@ -506,6 +506,8 @@ struct Overlay {
     modal: bool,
     /// `frame: "none"`: no border, corners, shadow or background; the mod draws its own.
     bare: bool,
+    /// `radius`: corner radius in px (default 8).
+    radius: Option<f32>,
     /// `escape: "close"`: Esc closes it even while its terminal has the keyboard.
     escape_closes: bool,
     /// A window: where its top left is (None: centered) and its name (`key`).
@@ -4945,6 +4947,7 @@ impl AppWindow {
             fit,
             modal: spec.get("modal").and_then(Value::as_bool).unwrap_or(false),
             bare: spec.get("frame").and_then(Value::as_str) == Some("none"),
+            radius: spec.get("radius").and_then(Value::as_f64).map(|r| r as f32),
             escape_closes: spec.get("escape").and_then(Value::as_str) == Some("close"),
             place,
             key: key.clone(),
@@ -4973,17 +4976,21 @@ impl AppWindow {
         cx.notify();
     }
 
+    /// Framed like the layout's panes: their header height and corner radius.
     fn peek_terminal(&mut self, address: &str, escape: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         self.close_overlay("terminal-peek", window, cx);
+        let frame = self.pane_style();
+        let header = frame.and_then(|f| f.header.as_ref()).and_then(|h| h.height).unwrap_or(34.0);
         self.open_overlay("terminal-peek".into(), json!({
             "kind": "dialog",
             "escape": escape,
             "width": 0.8,
             "height": 0.8,
+            "radius": frame.and_then(|f| f.radius),
             "layout": {
                 "type": "column",
                 "children": [
-                    { "type": "block", "size": { "px": 34 }, "content": { "mod": "peek", "props": { "terminal": address } } },
+                    { "type": "block", "size": { "px": header }, "content": { "mod": "peek", "props": { "terminal": address } } },
                     { "type": "block", "content": { "terminal": address } }
                 ]
             }
@@ -6098,7 +6105,7 @@ impl AppWindow {
                 .when((o.layout.is_none() || o.escape_closes) && o.kind.modal_keys(), |d| d.key_context("Overlay"))
                 .when(sized(o.size.width), |d| d.w(w))
                 .when(sized(o.size.height), |d| if o.fit { d.max_h(h) } else { d.h(h) })
-                .when(!o.bare, |d| d.bg(c("popover")).border_1().border_color(c("border")).rounded(settings::z(8.0)).shadow_lg())
+                .when(!o.bare, |d| d.bg(c("popover")).border_1().border_color(c("border")).rounded(settings::z(o.radius.unwrap_or(8.0))).shadow_lg())
                 .overflow_hidden()
                 .when(o.kind == OverlayKind::Toast && !fit_toast, |d| d.flex_none())
                 .when(fit_toast, |d| {
@@ -8964,6 +8971,34 @@ export default class extends View {
             assert_eq!(shown(this, window, cx), json!(["t1", "t9"]));
             this.run("overlay.close", json!({}), window, cx);
             assert_eq!(shown(this, window, cx), json!(["t1"]));
+        }));
+    }
+
+    #[test]
+    fn a_peek_is_framed_like_the_layouts_panes() {
+        in_own_process("peek_framed_like_panes");
+    }
+
+    #[gpui::test]
+    fn peek_framed_like_panes(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("peek_framed_like_panes") {
+            return;
+        }
+        let (view, cx) = open_window(cx, "unused", "", json!({
+            "id": "root", "type": "block", "content": { "tab": "active", "pane": {
+                "header": { "content": { "mod": "peek" }, "height": 20 }, "radius": 0
+            } }
+        }));
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.model.add_space("sp1", "", "/tmp", crate::model::Tab::new("tb1", "", "p1", "t1"));
+            this.sync(window, cx);
+            this.live.insert("t9".into(), json!({ "address": "t9" }));
+            this.run("terminal.peek", json!({ "terminal": "t9" }), window, cx);
+            let peek = this.overlays.iter().find(|o| o.id == "terminal-peek").unwrap();
+            assert_eq!(peek.radius, Some(0.0));
+            let layout = serde_json::to_value(peek.layout.as_ref().unwrap()).unwrap();
+            assert_eq!(layout["children"][0]["size"], json!({ "px": 20.0 }));
         }));
     }
 
