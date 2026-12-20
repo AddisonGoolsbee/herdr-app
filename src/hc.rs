@@ -560,9 +560,9 @@ impl Core {
     }
 
     /// `elsewhere`: another window may be showing it, so attaching must not take its size.
-    pub fn attach(&self, terminal: &str, cols: u16, rows: u16, display: Value, elsewhere: bool) -> Result<Attached> {
+    pub fn attach(&self, terminal: &str, cols: u16, rows: u16, display: Value, resumed: bool, elsewhere: bool) -> Result<Attached> {
         let size_control = self.supports_size_control();
-        let resumed = size_control || elsewhere;
+        let resumed = (size_control && resumed) || elsewhere;
         let mut params = json!({"terminal": terminal, "cols": cols, "rows": rows, "history": 2000, "display": display, "resumed": resumed});
         if size_control {
             params["size_control"] = true.into();
@@ -974,7 +974,7 @@ mod tests {
             reply(second, 8, b"fitted grid");
             assert_eq!(frames.recv_timeout(Duration::from_secs(1)).unwrap(), encode(7, CLOSE, &[]));
         });
-        let attached = core.attach("older/t1", 120, 40, json!({}), elsewhere).unwrap();
+        let attached = core.attach("older/t1", 120, 40, json!({}), true, elsewhere).unwrap();
         assert!(!attached.size_control);
         assert_eq!(attached.channel, 8);
         assert!(matches!(attached.stream.try_recv(), Ok(Stream::Data(bytes)) if bytes == b"fitted grid"));
@@ -1020,8 +1020,8 @@ mod tests {
         );
         let result = core.call("terminal.run", json!({"argv": ["sh", "-c", program]})).unwrap();
         let t = result["address"].as_str().unwrap();
-        let idle = core.attach(t, 80, 24, json!({}), false).unwrap();
-        let leader = core.attach(t, 100, 30, json!({}), false).unwrap();
+        let idle = core.attach(t, 80, 24, json!({}), true, false).unwrap();
+        let leader = core.attach(t, 100, 30, json!({}), true, false).unwrap();
         let capable = core.routes.lock().unwrap().automatic_input.contains(&idle.channel);
         let mut idle_vt = crate::vt::Vt::new(80, 24);
         let mut leader_vt = crate::vt::Vt::new(100, 30);
