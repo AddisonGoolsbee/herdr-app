@@ -5137,6 +5137,7 @@ impl AppWindow {
                 "windows": crate::windows::ids(&self.id, cx),
                 "agent": self.shown_agent(),
                 "floats": self.float_status(),
+                "terminals": self.visible_addresses(),
                 "overlays": self.overlays.iter().map(|o| match &o.layout {
                     Some(_) => Some("layout".to_owned()),
                     None => self.copies.get(&o.slot).map(|c| c.inst.name.clone()),
@@ -8934,6 +8935,35 @@ export default class extends View {
                     }
                 }
             }
+        }));
+    }
+
+    #[test]
+    fn status_lists_a_peeked_terminal_while_the_peek_is_open() {
+        in_own_process("status_lists_peeked_terminal");
+    }
+
+    #[gpui::test]
+    fn status_lists_peeked_terminal(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("status_lists_peeked_terminal") {
+            return;
+        }
+        let (view, cx) = open_window(cx, "unused", "", json!({
+            "id": "root", "type": "block", "content": { "tab": "active" }
+        }));
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.model.add_space("sp1", "", "/tmp", crate::model::Tab::new("tb1", "", "p1", "t1"));
+            this.sync(window, cx);
+            let shown = |this: &mut super::AppWindow, window: &mut Window, cx: &mut Context<super::AppWindow>| {
+                this.control(json!({ "status": true }), window, cx)["terminals"].clone()
+            };
+            assert_eq!(shown(this, window, cx), json!(["t1"]));
+            this.live.insert("t9".into(), json!({ "address": "t9" }));
+            this.run("terminal.peek", json!({ "terminal": "t9", "escape": "close" }), window, cx);
+            assert_eq!(shown(this, window, cx), json!(["t1", "t9"]));
+            this.run("overlay.close", json!({}), window, cx);
+            assert_eq!(shown(this, window, cx), json!(["t1"]));
         }));
     }
 
