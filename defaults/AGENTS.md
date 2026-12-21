@@ -965,7 +965,7 @@ From a shell:
 herdr-app do tab.new --name "fix login" --argv '["claude"]' --task "look at the login bug"
 herdr-app do pane.split:right
 herdr-app ls          # spaces, their tabs and terminals (sub-agents under their parent)
-herdr-app status      # what's on screen: layout, focus, overlays, terminals shown (peeks too), zoom, errors from files and mods
+herdr-app status      # what's on screen: layout, focus (focused_terminal is the one holding the keyboard, a peek or float included), overlays, terminals shown (peeks too), zoom, errors from files and mods
 herdr-app commands    # every command and its arguments
 herdr-app --window 2 status   # ls, status, shot or do in window 2
 ```

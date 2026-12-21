@@ -5138,6 +5138,7 @@ impl AppWindow {
                 "space": self.model.active,
                 "tab": self.model.active_tab().map(|c| c.id.clone()),
                 "focused_pane": self.focused_pane,
+                "focused_terminal": self.focused_terminal(window, cx).map(|t| t.address.clone()),
                 "layout": self.layout_name,
                 "window": self.id,
                 "pid": std::process::id(),
