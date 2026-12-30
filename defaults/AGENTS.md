@@ -606,6 +606,12 @@ The tab block says how each pane of the shown tab is wrapped:
   drawn over the terminal so the terminal never resizes. The shipped `pane`
   mod keeps its divider on the terminal-facing edge and reads the frame
   position from `layout()`.
+- `strip`: a mod drawn above each pane's terminal, as tall as its content
+  (nothing when it renders empty), so the terminal gets fewer rows:
+  `"strip": { "content": { "mod": "pins" }, "min_height": 480 }`. One copy per
+  terminal pane, with `props().pane` and `props().terminal` like a header.
+  Panes shorter than `min_height` px (before zoom) go without it. Cap the
+  height in the mod: `.max_h(90).overflow_y_scroll()` on an element with an id.
 - `lone: true` frames a tab's only pane too (default: only when split).
   Set `"focus_lone": false` in the pane frame to keep the regular border
   when the tab has one pane or a pane is zoomed. The header and the rest

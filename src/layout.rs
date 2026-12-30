@@ -286,12 +286,23 @@ impl Header {
     }
 }
 
+/// A mod drawn above each pane's terminal, as tall as its content.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Strip {
+    pub content: HeaderContent,
+    /// Panes shorter than this many px go without it (default 0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_height: Option<f32>,
+}
+
 /// How a layout wraps each pane of the tab it shows: a look, and a
-/// header mod per pane (told its `pane` and `terminal` in props).
+/// header and strip mod per pane (told its `pane` and `terminal` in props).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PaneFrame {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub header: Option<Header>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strip: Option<Strip>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background: Option<Background>,
     /// `sm`, `md` or `lg`.

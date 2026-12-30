@@ -474,3 +474,90 @@ fn remote_older_core(cx: &mut gpui::TestAppContext) {
     let dims = view.update(cx, |this, cx| this.terms["b"].view.read(cx).dimensions());
     assert_eq!(dims, (77, 33), "a settled window must leave other spaces' terminals alone");
 }
+
+#[test]
+fn a_pane_strip_takes_rows_only_in_a_tall_pane() {
+    in_own_process("pane_strip");
+}
+
+#[gpui::test]
+fn pane_strip(cx: &mut gpui::TestAppContext) {
+    use gpui::{px, size};
+    if !running_alone("pane_strip") { return; }
+    let strip = r#"
+import { View, div } from "gpui-kit";
+import { shared, props } from "herdr";
+export default class Strip extends View {
+  render() {
+    const n = props().terminal === "probe-a" ? shared("strip.lines") ?? 0 : 0;
+    if (!n) return div();
+    return div().id("strip").w_full().max_h(100).overflow_y_scroll()
+      .child(div().children(Array.from({ length: n }, () => div().h(40))));
+  }
+}
+"#;
+    let layout = serde_json::json!({"id": "context", "type": "block", "content": {"tab": "active", "pane": {
+        "lone": true, "strip": {"content": {"mod": "strip-probe"}, "min_height": 500}
+    }}});
+    let (view, cx) = open_window(cx, "strip-probe", strip, layout);
+    view.update_in(cx, |this, window, cx| {
+        this.folders.retain(|id, _| id == "strip-probe");
+        this.model = crate::model::Model::default();
+        this.model.add_space("space", "test", "/", super::Tab::new("ta", "", "a", "probe-a"));
+        this.model.add_tab("space", super::Tab::new("tb", "", "b", "probe-b"));
+        this.model.select_tab("ta");
+        this.sync(window, cx);
+    });
+    let settle = |cx: &mut gpui::VisualTestContext| {
+        for _ in 0..3 {
+            cx.update(|window, cx| {
+                window.simulate_next_frame(cx);
+                window.draw(cx).clear(cx);
+            });
+            cx.run_until_parked();
+        }
+    };
+    let height = |cx: &mut gpui::VisualTestContext| view.update(cx, |this, _| this.bounds.borrow().get("a#strip").map(|b| f32::from(b.size.height)));
+    let dims = |cx: &mut gpui::VisualTestContext| view.update(cx, |this, cx| this.terms["a"].view.read(cx).dimensions());
+    let lines = |n: u32, cx: &mut gpui::VisualTestContext| view.update_in(cx, |this, _, cx| {
+        crate::mods::set_shared("strip.lines".into(), serde_json::json!(n));
+        this.refresh_mods_matching(|_| true, None, cx);
+    });
+
+    cx.simulate_resize(size(px(1000.0), px(800.0)));
+    settle(cx);
+    let empty = dims(cx);
+    assert_eq!(height(cx), Some(0.0), "an empty strip takes no room");
+    lines(2, cx);
+    settle(cx);
+    let two = dims(cx);
+    assert_eq!(height(cx), Some(80.0), "a strip is as tall as its content");
+    assert!(two.1 < empty.1 && two.0 == empty.0, "the terminal gives up rows: {empty:?} to {two:?}");
+    lines(9, cx);
+    settle(cx);
+    assert_eq!(height(cx), Some(100.0), "the mod caps its own height");
+
+    // Hidden, the tab is sized with the strip it will show.
+    let shown = dims(cx);
+    view.update_in(cx, |this, window, cx| {
+        this.model.select_tab("tb");
+        this.sync(window, cx);
+    });
+    settle(cx);
+    view.update_in(cx, |this, window, _| {
+        assert_eq!(this.shown_size(this.model.tab_of("a").unwrap(), "a", window), Some(shown));
+        this.model.select_tab("ta");
+    });
+    view.update_in(cx, |this, window, cx| this.sync(window, cx));
+
+    cx.simulate_resize(size(px(1000.0), px(499.0)));
+    settle(cx);
+    let short = dims(cx);
+    lines(0, cx);
+    settle(cx);
+    assert_eq!(dims(cx), short, "a short pane goes without its strip");
+    lines(2, cx);
+    cx.simulate_resize(size(px(1000.0), px(800.0)));
+    settle(cx);
+    assert_eq!(dims(cx), two, "the strip returns with the height");
+}

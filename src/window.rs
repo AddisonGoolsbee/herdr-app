@@ -1705,15 +1705,12 @@ impl AppWindow {
         if self.shows_tab()
             && let Some(c) = self.model.active_tab()
         {
-            let header = self.pane_frame().and_then(|f| f.style.header.as_ref()).and_then(|h| match &h.content {
-                HeaderContent::Mod { name, props } => Some((name.clone(), props.clone())),
-                HeaderContent::Builtin(_) => None,
-            });
+            let frame = self.pane_frame();
             for n in c.shown().visible_blocks() {
-                if let Some((name, props)) = &header
+                if let Some(frame) = frame
                     && n.is_pane()
                 {
-                    mods.push(pane_header_mod(n, name, props));
+                    mods.extend(pane_frame_mods(n, frame.style));
                 }
                 visit(n, &mut terms, &mut mods);
                 if let Some(a) = self.swapped.get(&n.id) {
@@ -1756,29 +1753,24 @@ impl AppWindow {
                 }
             }
         }
-        // The layout's pane header, shown or not (`pane_frame` says what's drawn now).
-        let header = self
+        // The layout's pane header and strip, shown or not (`pane_frame` says what's drawn now).
+        let frame = self
             .chrome
             .walk()
             .into_iter()
             .find_map(|n| match n.content() {
-                Some(Content::Context { pane: Some(f), .. }) => f.header.as_ref(),
+                Some(Content::Context { pane: Some(f), .. }) => Some(f),
                 _ => None,
-            })
-            .and_then(|h| match &h.content {
-                HeaderContent::Mod { name, props } => Some((name.clone(), props.clone())),
-                HeaderContent::Builtin(_) => None,
             });
         for c in self.model.tabs() {
             for n in c.root.walk() {
                 if let Some(Content::Mod { name, props }) = n.content() {
                     out.insert(n.id.clone(), inst(name, props));
                 }
-                if let Some((name, props)) = &header
+                if let Some(frame) = frame
                     && n.is_pane()
                 {
-                    let (slot, i) = pane_header_mod(n, name, props);
-                    out.insert(slot, i);
+                    out.extend(pane_frame_mods(n, frame));
                 }
             }
         }
@@ -2136,7 +2128,7 @@ impl AppWindow {
         for (slot, inst) in want {
             if !self.copies.contains_key(&slot) {
                 let copy = self.load(inst, window, cx);
-                if slot.starts_with("float:")
+                if (slot.starts_with("float:") || pane_size::is_strip(&slot))
                     && let Some(root) = &copy.root
                 {
                     root.update(cx, |r, cx| r.set_fit_content(true, cx));
@@ -5600,7 +5592,28 @@ impl AppWindow {
             }
         };
         el = shadow(el, f.shadow.as_deref());
-        let mut body = div().flex_1().min_h_0().flex().relative().child(inner);
+        let mut body = div().flex_1().min_h_0().flex().flex_col().relative();
+        if let Some(strip) = f.strip.as_ref().filter(|_| n.terminal().is_some()) {
+            let fits = pane_size::strip_fits(strip, self.bounds.borrow().get(&n.id).map(|b| b.size.height), settings::zoom());
+            let (bounds, strip, zoom, pane) = (self.bounds.clone(), strip.clone(), settings::zoom(), n.id.clone());
+            // The pane's height is only known once laid out: when it crosses the limit, draw again.
+            body = body.child(canvas(
+                move |_, window, _| {
+                    let height = bounds.borrow().get(&pane).map(|b| b.size.height);
+                    if pane_size::strip_fits(&strip, height, zoom) != fits {
+                        window.request_animation_frame();
+                    }
+                },
+                |_, _, _, _| {},
+            ).absolute().size_0());
+            if fits {
+                let slot = pane_size::strip_slot(&n.id);
+                let (bounds, key) = (self.bounds.clone(), slot.clone());
+                let measure = canvas(move |b, _, _| { bounds.borrow_mut().insert(key, b); }, |_, _, _, _| {});
+                body = body.child(div().relative().flex_none().w_full().child(measure.absolute().size_full()).child(self.render_slot(&slot, cx)));
+            }
+        }
+        body = body.child(div().flex_1().min_h_0().flex().child(inner));
         // No listeners, so no hitbox: clicks still reach the terminal below.
         // Use the terminal's opaque theme color even for transparent layouts.
         let veil_layer = |v| div().absolute().inset_0().bg(crate::terminal::hsla(crate::vt::theme().bg).opacity(v));
@@ -5847,6 +5860,7 @@ impl AppWindow {
     }
 
     fn render_slot(&self, slot: &str, cx: &mut Context<Self>) -> AnyElement {
+        let by_content = pane_size::is_strip(slot);
         let in_overlay = slot.starts_with("overlay:") || self.overlays.iter().any(|o| o.layout.as_ref().is_some_and(|l| l.find(slot).is_some()));
         // A mod that is a pane in a tab: a click makes it the focused pane, and the
         // keyboard is its own (an editor, a board), like a terminal's.
@@ -5879,7 +5893,7 @@ impl AppWindow {
                 // Not cached here: ShellRoot caches the mod's view itself and draws its
                 // spinners over it, waking only itself (GPUI rebuilds all under a cached
                 // view that changed, so a spinner step would rebuild the mod).
-                .map(|d| if in_overlay { d.h_auto().min_h_0().flex().flex_col().child(root.clone()) } else { d.child(root.clone()) })
+                .map(|d| if in_overlay || by_content { d.h_auto().min_h_0().flex().flex_col().child(root.clone()) } else { d.child(root.clone()) })
                 .into_any_element(),
             Some(Copy { error, inst, .. }) => div()
                 .id(SharedString::from(format!("err-{slot}")))
@@ -6607,12 +6621,18 @@ fn float_mod(id: &str, name: &str, props: &Value) -> (String, Instance) {
     (floats::slot(id), Instance { name: name.to_owned(), props })
 }
 
-/// A pane header's slot and copy, told which pane it sits on (a mod pane has no terminal).
-fn pane_header_mod(n: &Node, name: &str, props: &Value) -> (String, Instance) {
-    let mut props = if props.is_object() { props.clone() } else { json!({}) };
-    props["pane"] = json!(n.id);
-    props["terminal"] = json!(n.terminal());
-    (format!("{}#frame", n.id), Instance { name: name.to_owned(), props })
+/// The slots and copies a frame draws on a pane: its header, and its strip over a terminal.
+/// Each is told which pane it sits on (a mod pane has no terminal).
+fn pane_frame_mods(n: &Node, frame: &PaneFrame) -> Vec<(String, Instance)> {
+    let header = frame.header.as_ref().map(|h| (format!("{}#frame", n.id), &h.content));
+    let strip = frame.strip.as_ref().filter(|_| n.terminal().is_some()).map(|s| (pane_size::strip_slot(&n.id), &s.content));
+    header.into_iter().chain(strip).filter_map(|(slot, content)| {
+        let HeaderContent::Mod { name, props } = content else { return None };
+        let mut props = if props.is_object() { props.clone() } else { json!({}) };
+        props["pane"] = json!(n.id);
+        props["terminal"] = json!(n.terminal());
+        Some((slot, Instance { name: name.clone(), props }))
+    }).collect()
 }
 
 /// Every node shown on screen (hidden ones and inactive stack children skipped).

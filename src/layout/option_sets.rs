@@ -344,10 +344,10 @@ impl Node {
     }
 
     fn mod_dependencies(&self) -> Vec<Dependency<'_>> {
-        use super::{Content, Header, HeaderContent, Kind};
+        use super::{Content, HeaderContent, Kind};
 
-        fn header_mod(header: &Header) -> Option<&str> {
-            match &header.content {
+        fn content_mod(content: &HeaderContent) -> Option<&str> {
+            match content {
                 HeaderContent::Mod { name, .. } => Some(name),
                 _ => None,
             }
@@ -362,17 +362,18 @@ impl Node {
         ) {
             path.push(&node.id);
             let optional = optional || node.hidden || hideable.contains(node.id.as_str());
-            let header = match &node.kind {
+            let (header, strip) = match &node.kind {
                 Kind::Block {
                     content:
                         Content::Context {
                             pane: Some(pane), ..
                         },
-                } => pane.header.as_ref(),
-                Kind::Stack { header, .. } => header.as_ref(),
-                _ => None,
+                } => (pane.header.as_ref(), pane.strip.as_ref()),
+                Kind::Stack { header, .. } => (header.as_ref(), None),
+                _ => (None, None),
             };
-            if let Some(name) = header.and_then(header_mod) {
+            let drawn = header.map(|h| &h.content).into_iter().chain(strip.map(|s| &s.content));
+            for name in drawn.filter_map(content_mod) {
                 result.push(Dependency {
                     path: path.clone(),
                     name,

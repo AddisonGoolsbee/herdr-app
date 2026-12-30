@@ -2,7 +2,7 @@
 //! Layout metrics are shared with the renderer; normal resize still handles pixel rounding.
 
 use super::*;
-use crate::layout::Header;
+use crate::layout::{Header, Strip};
 
 pub(super) fn node_border(n: &Node, focused: bool) -> Option<&Line> {
     n.focus.as_ref().filter(|_| focused).and_then(|f| f.border.as_ref()).or(n.border.as_ref())
@@ -42,6 +42,22 @@ impl<'a> TabFrame<'a> {
 
 pub(super) fn header_height(header: &Header) -> f32 {
     header.height.unwrap_or(HEADER_HEIGHT)
+}
+
+const STRIP: &str = "#strip";
+
+/// A pane strip's mod slot, and the key its measured bounds are kept under.
+pub(super) fn strip_slot(pane: &str) -> String {
+    format!("{pane}{STRIP}")
+}
+
+pub(super) fn is_strip(slot: &str) -> bool {
+    slot.ends_with(STRIP)
+}
+
+/// Whether a pane this tall (its whole box, once known) has room for its strip.
+pub(super) fn strip_fits(strip: &Strip, pane: Option<Pixels>, zoom: f32) -> bool {
+    pane.is_some_and(|height| height >= px(strip.min_height.unwrap_or(0.0) * zoom))
 }
 
 pub(super) fn gap(n: &Node, frame: Option<&PaneFrame>) -> f32 {
@@ -141,7 +157,8 @@ fn block_bounds(n: &Node, bounds: Bounds<Pixels>, target: &str, frame: Option<&P
     }
 }
 
-fn pane_size(n: &Node, size: Size<Pixels>, target: &str, frame: Option<TabFrame<'_>>, focused: &HashSet<String>, zoom: f32) -> Option<Size<Pixels>> {
+/// `strip`: how tall the pane's strip was when last drawn.
+fn pane_size(n: &Node, size: Size<Pixels>, target: &str, frame: Option<TabFrame<'_>>, strip: Pixels, focused: &HashSet<String>, zoom: f32) -> Option<Size<Pixels>> {
     let bounds = block_bounds(n, Bounds::new(Point::default(), size), target, frame.map(|f| f.style), focused, zoom)?;
     let n = n.find(target)?;
     let (y, x) = padding(n);
@@ -149,7 +166,10 @@ fn pane_size(n: &Node, size: Size<Pixels>, target: &str, frame: Option<TabFrame<
     if let Some(frame) = frame.filter(|_| n.is_pane()) {
         let border = frame.border(focused.contains(&n.id)).map_or(0.0, |line| line.width) * zoom;
         let header = frame.style.header.as_ref().filter(|h| !h.hover()).map_or(0.0, header_height) * zoom;
-        size = inset(size, 2.0 * border, 2.0 * border + header);
+        let strip = frame.style.strip.as_ref()
+            .filter(|s| n.terminal().is_some() && strip_fits(s, Some(bounds.size.height), zoom))
+            .map_or(0.0, |_| f32::from(strip));
+        size = inset(size, 2.0 * border, 2.0 * border + header + strip);
     }
     Some(size)
 }
@@ -174,7 +194,7 @@ mod tests {
         let tab = Tab::new("tab", "", "a", "t1");
         let size = gpui::size(px(100.), px(80.));
         let focused = HashSet::from(["a".into()]);
-        let inner = |frame: TabFrame<'_>| pane_size(&tab.root, size, "a", Some(frame), &focused, 1.).unwrap();
+        let inner = |frame: TabFrame<'_>| pane_size(&tab.root, size, "a", Some(frame), px(0.), &focused, 1.).unwrap();
 
         let frame = TabFrame::new(&style, 1, tab.shown()).unwrap();
         assert!(frame.border(true).is_none());
@@ -192,6 +212,21 @@ mod tests {
     }
 
     #[test]
+    fn a_strip_takes_its_height_only_from_a_tall_enough_terminal_pane() {
+        let style: PaneFrame = serde_json::from_value(json!({
+            "lone": true,
+            "strip": { "content": { "mod": "pins" }, "min_height": 60 }
+        })).unwrap();
+        let tab = Tab::new("tab", "", "a", "t1");
+        let frame = TabFrame::new(&style, 1, tab.shown()).unwrap();
+        let inner = |height: f32, zoom: f32| pane_size(&tab.root, gpui::size(px(100.), px(height)), "a", Some(frame), px(25.), &HashSet::new(), zoom).unwrap();
+        assert_eq!(inner(60., 1.), gpui::size(px(100.), px(35.)));
+        assert_eq!(inner(59., 1.), gpui::size(px(100.), px(59.)));
+        assert_eq!(inner(119., 2.), gpui::size(px(100.), px(119.)));
+        assert_eq!(inner(120., 2.), gpui::size(px(100.), px(95.)));
+    }
+
+    #[test]
     fn the_focus_line_can_show_only_in_an_unzoomed_split() {
         let mut style: PaneFrame = serde_json::from_value(json!({
             "focus_lone": false,
@@ -202,7 +237,7 @@ mod tests {
         assert!(tab.root.split("a", Axis::Row, other, "row".into()));
         let size = gpui::size(px(100.), px(80.));
         let focused = HashSet::from(["a".into()]);
-        let inner = |shown: &Node, frame: TabFrame<'_>| pane_size(shown, size, "a", Some(frame), &focused, 1.).unwrap();
+        let inner = |shown: &Node, frame: TabFrame<'_>| pane_size(shown, size, "a", Some(frame), px(0.), &focused, 1.).unwrap();
 
         let frame = TabFrame::new(&style, 2, tab.shown()).unwrap();
         assert_eq!(frame.border(true).unwrap().color, "accent");
@@ -257,7 +292,8 @@ impl AppWindow {
         // The absolute bounds canvas already excludes the context border (padding box).
         let (y, x) = padding(context);
         let size = inset(area, 2.0 * x * zoom, 2.0 * y * zoom);
-        let size = pane_size(shown, size, pane, frame, focused, zoom)?;
+        let strip = self.bounds.borrow().get(&strip_slot(pane)).map_or(px(0.0), |b| b.size.height);
+        let size = pane_size(shown, size, pane, frame, strip, focused, zoom)?;
         let cell = settings::with_text_scale(self.zoom.text(pane), || crate::terminal::cell_size(window));
         Some(crate::terminal::grid_size(size, cell))
     }
