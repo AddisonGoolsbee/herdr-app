@@ -129,16 +129,16 @@ impl AppWindow {
         self.publish(cx);
     }
 
-    /// The least a node can be along `axis`: a framed pane keeps its header's height
+    /// The least a node can be along `axis`: a framed pane keeps exactly its header and border
     /// (and as much width), a split along `axis` the sum of its children.
     fn minimized_extent(&self, n: &Node, axis: Axis, frame: Option<&PaneFrame>) -> f32 {
         let shown: Vec<&Node> = n.children().iter().filter(|c| !c.hidden).collect();
         let border = |n: &Node| super::pane_size::node_border(n, false).map_or(0., |l| l.width) * 2.;
         let inner = match &n.kind {
-            Kind::Block { .. } => frame.map_or(0., |f| {
-                f.header.as_ref().filter(|h| !h.hover()).map_or(0., super::pane_size::header_height)
-                    + f.focus.as_ref().or(f.border.as_ref()).map_or(0., |l| l.width) * 2.
-            }).max(24.),
+            Kind::Block { .. } => match frame.and_then(|f| f.header.as_ref().filter(|h| !h.hover()).map(|h| (f, h))) {
+                Some((f, h)) => super::pane_size::header_height(h) + f.focus.as_ref().or(f.border.as_ref()).map_or(0., |l| l.width) * 2.,
+                None => 24.,
+            },
             Kind::Stack { header, .. } => header.as_ref().filter(|_| axis == Axis::Column).map_or(0., super::pane_size::header_height)
                 + n.active_child().map_or(0., |c| self.minimized_extent(c, axis, frame)),
             _ if n.axis() == Some(axis) => shown.iter().map(|c| self.minimized_extent(c, axis, frame)).sum::<f32>()
